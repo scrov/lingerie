@@ -117,11 +117,23 @@ function storefront(env: Env): DurableObjectStub<Storefront> {
 	return env.STOREFRONT.getByName(INSTANCE_NAME, { locationHint: 'enam' });
 }
 
+/** The only CMS endpoints browsers may POST to: newsletter sign-up and one-click unsubscribe. */
+const CMS_POST = /^\/cms\/api\/newsletter\/(subscribe|unsubscribe)$/;
+const MAX_POST_BYTES = 16 * 1024;
+
 /**
- * Same-origin, read-only access to the CMS public API and media for browsers: /cms/api/… and /cms/media/….
- * The CMS strips the /cms prefix itself. Admin routes stay on the CMS's own domain.
+ * Same-origin access to the CMS public API and media for browsers: /cms/api/… and /cms/media/…, read-only except
+ * for the newsletter endpoints above. The CMS strips the /cms prefix itself. Admin routes stay on the CMS's own domain.
  */
-function proxyCms(request: Request, env: Env, url: URL): Promise<Response> | Response {
+async function proxyCms(request: Request, env: Env, url: URL): Promise<Response> {
+	if (request.method === 'POST' && CMS_POST.test(url.pathname)) {
+		const body = await request.arrayBuffer();
+		if (body.byteLength > MAX_POST_BYTES) return new Response('Contenu trop volumineux', { status: 413 });
+		const headers = new Headers({ Accept: request.headers.get('Accept') ?? '*/*' });
+		const type = request.headers.get('Content-Type');
+		if (type) headers.set('Content-Type', type);
+		return env.CMS.fetch(new Request(`https://lingerie-cms.scrov.app${url.pathname}${url.search}`, { method: 'POST', headers, body }));
+	}
 	if (request.method !== 'GET' && request.method !== 'HEAD') {
 		return new Response('Méthode non permise', { status: 405, headers: { Allow: 'GET, HEAD' } });
 	}

@@ -1,2 +1,9 @@
 # Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
 ADMIN_TOKEN=local-dev-token-change-me-0123456789
+# Infolettre (optionnel en local) : un serveur SMTP de test, par ex. `python -m aiosmtpd -n -l 127.0.0.1:2525`
+# SMTP_HOST=127.0.0.1
+# SMTP_PORT=2525
+# SMTP_SECURITY=none
+# SMTP_USER=user
+# SMTP_PASS=pass
+# NEWSLETTER_FORWARD_TO=boutique@exemple.ca

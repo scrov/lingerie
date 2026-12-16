@@ -46,12 +46,19 @@ async function handle(request: Request): Promise<Response | null> {
  * container; this covers `ng serve`, CI and any other setup without that Worker.
  */
 async function proxyCms(request: Request, url: URL): Promise<Response> {
-	if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Méthode non permise', { status: 405 });
+	// Same rule as the front Worker: browsers may only POST to the newsletter sign-up and unsubscribe endpoints.
+	const post = request.method === 'POST' && /^\/cms\/api\/newsletter\/(subscribe|unsubscribe)$/.test(url.pathname);
+	if (request.method !== 'GET' && request.method !== 'HEAD' && !post) return new Response('Méthode non permise', { status: 405 });
 	if (url.pathname.startsWith('/cms/api/admin')) return new Response('Introuvable', { status: 404 });
+	const body = post ? await request.arrayBuffer() : undefined;
+	if (body && body.byteLength > 16 * 1024) return new Response('Contenu trop volumineux', { status: 413 });
+	const upstreamHeaders: Record<string, string> = { Accept: request.headers.get('accept') ?? '*/*' };
+	if (post && request.headers.get('content-type')) upstreamHeaders['Content-Type'] = request.headers.get('content-type')!;
 	const upstream = await fetch(CMS_ORIGIN + url.pathname + url.search, {
 		method: request.method,
-		headers: { Accept: request.headers.get('accept') ?? '*/*' },
-		signal: AbortSignal.timeout(10_000),
+		headers: upstreamHeaders,
+		body,
+		signal: AbortSignal.timeout(post ? 30_000 : 10_000),
 	});
 	const headers = new Headers();
 	for (const name of ['content-type', 'cache-control', 'etag', 'last-modified']) {

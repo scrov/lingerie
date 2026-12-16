@@ -117,6 +117,42 @@ attached elsewhere, Wrangler will say so; detach it there first.
 `lingerie-cms.scrov.app/admin*` and `lingerie-cms.scrov.app/api/admin*`. The public API (`/api/…`) and `/media/…`
 must stay open for the storefront.
 
+## Newsletter (infolettre@lingeriechristine.ca)
+
+The storefront footer has a signup form (double opt-in). The `lingerie-cms` Worker stores subscribers in D1 and sends
+mail through an SMTP server over Cloudflare TCP sockets. The admin manages everything under **Infolettre**
+(`/admin/#/infolettre`): subscribers (add, edit, delete, CSV import/export) and campaigns (write, test send, send in
+batches of 25 with a progress bar; a send that is cut off can be resumed).
+
+The tables are created automatically on the first request (migration `0004_newsletter.sql` contains the same thing).
+
+**1. SMTP secrets** on the `lingerie-cms` Worker: Settings → Variables and Secrets. Add them as type **Secret**:
+`wrangler deploy` erases plain-text variables added in the dashboard.
+
+| Name | Example | |
+| --- | --- | --- |
+| `SMTP_HOST` | `smtp.fournisseur.com` | required |
+| `SMTP_PORT` | `587` (STARTTLS) or `465` (TLS) | default `587` |
+| `SMTP_USER` / `SMTP_PASS` | the mailbox or the provider's SMTP key | required |
+| `SMTP_SECURITY` | `starttls`, `tls` or `none` | optional, deduced from the port |
+| `NEWSLETTER_FORWARD_TO` | the shop's address | optional, see 3 |
+
+Cloudflare blocks outbound port 25: use 587 or 465. The sender is `NEWSLETTER_FROM` in `apps/cms/wrangler.jsonc`
+(`infolettre@lingeriechristine.ca`); the SMTP account must be allowed to send as that address. Until the secrets
+are in place, the form shows "service unavailable" and nothing is stored.
+
+**2. DNS of `lingeriechristine.ca`**: add the provider's SPF and DKIM records and a DMARC record
+(`_dmarc` TXT `v=DMARC1; p=none; rua=mailto:…`), otherwise the mail goes to spam.
+
+**3. Replies and unsubscribes by email** (optional, needs `lingeriechristine.ca` on Cloudflare): Email → Email
+Routing → Routing rules → `infolettre@lingeriechristine.ca` → action *Send to a Worker* → `lingerie-cms`. A message
+whose subject contains "unsubscribe" or "désabonner" unsubscribes its sender; the others are forwarded to
+`NEWSLETTER_FORWARD_TO` (a verified destination address in Email Routing), or refused if it is not set.
+
+Each email carries the sender's name and postal address (CMS settings `site_name` and `address`), a one-click
+unsubscribe link and the `List-Unsubscribe` headers (CASL, Gmail/Yahoo). Links in the email point to the
+`site_url` setting; the storefront forwards `/cms/api/newsletter/{subscribe,unsubscribe}` (POST) to the CMS.
+
 ## Develop
 
 ```sh

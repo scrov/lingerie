@@ -18,6 +18,10 @@
   ],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lingerie-media" }],
 
+  // Infolettre sender. SMTP settings are secrets (see README › Infolettre): SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
+  // optionally SMTP_SECURITY and NEWSLETTER_FORWARD_TO. Secrets survive deploys; plain dashboard variables don't.
+  "vars": { "NEWSLETTER_FROM": "infolettre@lingeriechristine.ca" },
+
   "workers_dev": true,
   "routes": [{ "pattern": "lingerie-cms.scrov.app", "custom_domain": true }]
 

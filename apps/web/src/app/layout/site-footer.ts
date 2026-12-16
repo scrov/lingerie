@@ -4,10 +4,11 @@ import { PageSummary, SiteSettings } from '../cms/cms';
 import { TelHrefPipe, bySection } from '../cms/format';
 import { Consent } from '../privacy/consent';
 import { Icon } from '../shared/icon';
+import { NewsletterSignup } from './newsletter-signup';
 
 @Component({
   selector: 'app-site-footer',
-  imports: [RouterLink, TelHrefPipe, Icon],
+  imports: [RouterLink, TelHrefPipe, Icon, NewsletterSignup],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -15,6 +16,10 @@ import { Icon } from '../shared/icon';
     <footer class="relative mt-[clamp(64px,9vw,120px)] overflow-hidden bg-primary text-primary-foreground/80">
       <span class="pointer-events-none absolute -left-24 -top-24 size-72 rounded-full bg-rose/20 blur-3xl" aria-hidden="true"></span>
       <span class="pointer-events-none absolute -bottom-32 right-0 size-96 rounded-full bg-blue-400/10 blur-3xl" aria-hidden="true"></span>
+
+      <div class="container relative border-b border-primary-foreground/15 py-10">
+        <app-newsletter-signup [siteName]="siteName()" />
+      </div>
 
       <div class="container relative grid gap-10 py-14 md:grid-cols-[1.4fr_1fr_1fr]">
         <div>

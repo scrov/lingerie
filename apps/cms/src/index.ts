@@ -3,6 +3,7 @@ import type { Env } from './env';
 import { HttpError, PUBLIC_CACHE, errorResponse, json, notFound, preflight, readJsonObject, withCors } from './http';
 import { SLUG_RE } from './validate';
 import * as media from './content/media';
+import * as newsletter from './content/newsletter';
 import * as pages from './content/pages';
 import * as posts from './content/posts';
 import * as settings from './content/settings';
@@ -54,6 +55,16 @@ route('GET', '/api/posts/:slug', async (_req, env, p) =>
 
 route('GET', '/media/*', async (req, env, p) => media.serveMedia(req, env, p['*']!));
 
+// Infolettre. The storefront proxies these (POST included) at /cms/api/newsletter/…, so links in emails use its domain.
+route('POST', '/api/newsletter/subscribe', async (req, env, _p, url) =>
+  /^(application\/x-www-form-urlencoded|multipart\/form-data)/i.test(req.headers.get('Content-Type') ?? '')
+    ? newsletter.subscribeForm(env, req, url.origin)
+    : newsletter.subscribe(env, await readJsonObject(req), url.origin),
+);
+route('GET', '/api/newsletter/confirm', async (_req, env, _p, url) => newsletter.confirm(env, url));
+route('GET', '/api/newsletter/unsubscribe', async (req, env, _p, url) => newsletter.unsubscribe(env, req, url));
+route('POST', '/api/newsletter/unsubscribe', async (req, env, _p, url) => newsletter.unsubscribe(env, req, url));
+
 // ---------- Admin API (Bearer ADMIN_TOKEN, same-origin only) ----------
 
 route('GET', '/api/admin/me', async () => json({ ok: true }));
@@ -88,6 +99,37 @@ route('DELETE', '/api/admin/media/*', async (_req, env, p) => {
   await media.deleteMedia(env, p['*']!);
   return noContent();
 });
+
+route('GET', '/api/admin/newsletter/status', async (_req, env) => json(await newsletter.status(env)));
+route('GET', '/api/admin/newsletter/subscribers', async (_req, env, _p, url) => json(await newsletter.listSubscribers(env, url)));
+route('POST', '/api/admin/newsletter/subscribers', async (req, env) =>
+  json(await newsletter.createSubscriber(env, await readJsonObject(req)), { status: 201 }),
+);
+route('PUT', '/api/admin/newsletter/subscribers/:id', async (req, env, p) =>
+  json(await newsletter.updateSubscriber(env, p.id, await readJsonObject(req))),
+);
+route('DELETE', '/api/admin/newsletter/subscribers/:id', async (_req, env, p) => {
+  await newsletter.deleteSubscriber(env, p.id);
+  return noContent();
+});
+route('POST', '/api/admin/newsletter/import', async (req, env) => json(await newsletter.importSubscribers(env, await readJsonObject(req))));
+route('GET', '/api/admin/newsletter/campaigns', async (_req, env) => json({ data: await newsletter.listCampaigns(env) }));
+route('POST', '/api/admin/newsletter/campaigns', async (req, env) =>
+  json(await newsletter.createCampaign(env, await readJsonObject(req)), { status: 201 }),
+);
+route('GET', '/api/admin/newsletter/campaigns/:id', async (_req, env, p) => json(await newsletter.getCampaign(env, p.id)));
+route('PUT', '/api/admin/newsletter/campaigns/:id', async (req, env, p) =>
+  json(await newsletter.updateCampaign(env, p.id, await readJsonObject(req))),
+);
+route('DELETE', '/api/admin/newsletter/campaigns/:id', async (_req, env, p) => {
+  await newsletter.deleteCampaign(env, p.id);
+  return noContent();
+});
+route('POST', '/api/admin/newsletter/campaigns/:id/test', async (req, env, p, url) =>
+  json(await newsletter.testCampaign(env, p.id, await readJsonObject(req), url.origin)),
+);
+route('POST', '/api/admin/newsletter/campaigns/:id/send', async (_req, env, p) => json(await newsletter.startCampaign(env, p.id)));
+route('POST', '/api/admin/newsletter/campaigns/:id/batch', async (_req, env, p, url) => json(await newsletter.sendBatch(env, p.id, url.origin)));
 
 // ---------- Dispatch ----------
 
@@ -182,5 +224,10 @@ export default {
       );
     }
     return res;
+  },
+
+  // Email Routing: mail to infolettre@ (NEWSLETTER_FROM) is delivered here (Email → Routing rules → Send to Worker).
+  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+    await newsletter.inboundEmail(message, env);
   },
 } satisfies ExportedHandler<Env>;

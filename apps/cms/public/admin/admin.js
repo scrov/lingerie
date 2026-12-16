@@ -302,6 +302,7 @@ const NAV = [
   ['#/medias', 'Médias'],
   ['#/reglages', 'Réglages'],
   ['#/confidentialite', 'Confidentialité'],
+  ['#/infolettre', 'Infolettre'],
 ];
 
 function shell(content) {
@@ -823,6 +824,252 @@ async function privacyView() {
   return [head('Confidentialité et suivi'), form];
 }
 
+// ---------- infolettre ----------
+
+const NL_STATUS = { subscribed: 'abonnée', pending: 'en attente', unsubscribed: 'désabonnée', bounced: 'rejetée' };
+const NL_BADGE = { subscribed: 'published', pending: 'draft', unsubscribed: '', bounced: '' };
+const CAMPAIGN_STATUS = { draft: 'brouillon', sending: 'envoi en cours', sent: 'envoyée' };
+const CAMPAIGN_BADGE = { draft: 'draft', sending: 'star', sent: 'published' };
+const nlState = { q: '', status: '', offset: 0 };
+const NL_PAGE = 50;
+
+function nlTabs(active) {
+  return h('div', { class: 'row', style: 'margin-bottom:16px' },
+    h('a', { class: `btn ${active === 'abonnees' ? 'primary' : ''}`, href: '#/infolettre' }, 'Abonnées'),
+    h('a', { class: `btn ${active === 'campagnes' ? 'primary' : ''}`, href: '#/infolettre/campagnes' }, 'Campagnes'));
+}
+
+function smtpNotice(st) {
+  if (st.smtp_configured) return null;
+  return h('div', { class: 'alert' },
+    'L’envoi de courriels n’est pas configuré : les inscriptions sont fermées et aucune campagne ne peut partir. ',
+    'Ajoutez les secrets SMTP_HOST, SMTP_USER et SMTP_PASS (et SMTP_PORT au besoin) au Worker lingerie-cms ',
+    '(Cloudflare › Workers › lingerie-cms › Paramètres › Variables et secrets, type « Secret »).');
+}
+
+function subscriberDialog(sub, after) {
+  const email = h('input', { type: 'email', name: 'email', value: sub?.email || '', required: true, maxlength: 254 });
+  const name = h('input', { name: 'name', value: sub?.name || '', maxlength: 200 });
+  const status = h('select', { name: 'status' }, Object.entries(NL_STATUS).map(([v, l]) => h('option', { value: v }, l)));
+  status.value = sub?.status || 'subscribed';
+  const save = h('button', { class: 'primary', type: 'submit' }, sub ? 'Enregistrer' : 'Ajouter');
+  const dialog = h('dialog', null);
+  const form = h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    busy(save, async () => {
+      try {
+        const body = { email: email.value, name: name.value, status: status.value };
+        if (sub) await api('PUT', `/api/admin/newsletter/subscribers/${sub.id}`, body);
+        else await api('POST', '/api/admin/newsletter/subscribers', body);
+        toast(sub ? 'Abonnée modifiée' : 'Abonnée ajoutée');
+        dialog.close();
+        after();
+      } catch (err) { showFormError(form, err); }
+    });
+  } },
+    h('div', { class: 'card-head' }, h('h2', null, sub ? 'Modifier l’abonnée' : 'Ajouter une abonnée')),
+    h('div', { class: 'card-body grid' },
+      h('div', { class: 'full' }, field('Courriel', email)), field('Nom', name), field('Statut', status),
+      h('p', { class: 'muted full', style: 'margin:0;font-size:13px' }, 'N’ajoutez que des personnes qui ont accepté de recevoir l’infolettre (Loi canadienne anti-pourriel).')),
+    h('div', { class: 'card-head', style: 'border-top:1px solid var(--border);border-bottom:0' },
+      h('button', { type: 'button', onclick: () => dialog.close() }, 'Annuler'), save));
+  dialog.append(form);
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function importDialog(after) {
+  const text = h('textarea', { name: 'csv', class: 'tall', placeholder: 'marie@exemple.ca, Marie Tremblay\njulie@exemple.ca' });
+  const file = h('input', { type: 'file', accept: '.csv,text/csv,text/plain' });
+  file.addEventListener('change', async () => { if (file.files[0]) text.value = await file.files[0].text(); });
+  const save = h('button', { class: 'primary', type: 'submit' }, 'Importer');
+  const dialog = h('dialog', null);
+  const form = h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    busy(save, async () => {
+      try {
+        const r = await api('POST', '/api/admin/newsletter/import', { csv: text.value });
+        toast(`${r.imported} importée(s), ${r.duplicates} déjà présente(s), ${r.invalid} ligne(s) invalide(s)`);
+        dialog.close();
+        after();
+      } catch (err) { showFormError(form, err); }
+    });
+  } },
+    h('div', { class: 'card-head' }, h('h2', null, 'Importer des abonnées')),
+    h('div', { class: 'card-body', style: 'display:flex;flex-direction:column;gap:12px' },
+      h('p', { class: 'muted', style: 'margin:0' }, 'Une personne par ligne : courriel, puis le nom (facultatif). Les adresses déjà présentes sont ignorées. Importez seulement des personnes qui ont consenti.'),
+      text, file),
+    h('div', { class: 'card-head', style: 'border-top:1px solid var(--border);border-bottom:0' },
+      h('button', { type: 'button', onclick: () => dialog.close() }, 'Annuler'), save));
+  dialog.append(form);
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+async function exportCsv() {
+  const rows = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await api('GET', `/api/admin/newsletter/subscribers?limit=1000&offset=${offset}`);
+    rows.push(...page.data);
+    if (rows.length >= page.total || !page.data.length) break;
+  }
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = ['courriel,nom,statut,source,consentement,inscription', ...rows.map((r) =>
+    [r.email, r.name, NL_STATUS[r.status], r.source, r.consent_at, r.created_at].map(cell).join(','))].join('\r\n');
+  const a = h('a', { href: URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' })), download: 'abonnees-infolettre.csv' });
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function newsletterView() {
+  const params = new URLSearchParams({ limit: NL_PAGE, offset: nlState.offset });
+  if (nlState.q) params.set('q', nlState.q);
+  if (nlState.status) params.set('status', nlState.status);
+  const [st, list] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', `/api/admin/newsletter/subscribers?${params}`)]);
+
+  const stats = h('div', { class: 'grid', style: 'grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px' },
+    Object.entries(NL_STATUS).map(([k, label]) => h('div', { class: 'card', style: 'margin:0' }, h('div', { class: 'card-body' },
+      h('div', { style: 'font-size:26px;font-weight:700;font-variant-numeric:tabular-nums' }, st.counts[k].toLocaleString('fr-CA')),
+      h('div', { class: 'muted', style: 'font-size:12px;text-transform:uppercase;letter-spacing:.04em' }, label + (st.counts[k] > 1 ? 's' : ''))))));
+
+  const search = h('input', { type: 'search', value: nlState.q, placeholder: 'Rechercher un courriel ou un nom', 'aria-label': 'Rechercher', style: 'flex:1;min-width:200px' });
+  let timer;
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { nlState.q = search.value.trim(); nlState.offset = 0; render(); }, 300); });
+  const filter = h('select', { 'aria-label': 'Statut', style: 'width:auto', onchange: () => { nlState.status = filter.value; nlState.offset = 0; render(); } },
+    h('option', { value: '' }, 'Tous les statuts'), Object.entries(NL_STATUS).map(([v, l]) => h('option', { value: v }, l)));
+  filter.value = nlState.status;
+
+  const rows = list.data.map((s) => h('tr', { tabindex: 0, onclick: () => subscriberDialog(s, render), onkeydown: (e) => e.key === 'Enter' && subscriberDialog(s, render) },
+    h('td', null, h('strong', null, s.email), s.name ? h('div', { class: 'muted' }, s.name) : null),
+    h('td', { class: 'hide-sm muted' }, { site: 'site', admin: 'ajout manuel', import: 'import' }[s.source] || s.source),
+    h('td', { class: 'hide-sm' }, formatDate(s.created_at)),
+    h('td', { class: 'num' }, h('span', { class: `badge ${NL_BADGE[s.status]}` }, NL_STATUS[s.status])),
+    h('td', { class: 'num' }, h('button', { class: 'icon danger', onclick: async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Supprimer définitivement ${s.email} ?\nPour respecter un désabonnement, mettez plutôt le statut « désabonnée » : l’adresse ne sera pas réimportée par erreur.`)) return;
+      await busy(e.currentTarget, async () => {
+        try { await api('DELETE', `/api/admin/newsletter/subscribers/${s.id}`); toast('Supprimée'); render(); }
+        catch (err) { toast(err.message, 'error'); }
+      });
+    } }, 'Supprimer'))));
+
+  const end = Math.min(nlState.offset + NL_PAGE, list.total);
+  const pager = list.total > NL_PAGE ? h('div', { class: 'card-head', style: 'border-top:1px solid var(--border);border-bottom:0' },
+    h('span', { class: 'muted' }, `${nlState.offset + 1}–${end} sur ${list.total}`),
+    h('div', { class: 'row' },
+      h('button', { disabled: nlState.offset === 0, onclick: () => { nlState.offset = Math.max(0, nlState.offset - NL_PAGE); render(); } }, '‹ Précédentes'),
+      h('button', { disabled: end >= list.total, onclick: () => { nlState.offset += NL_PAGE; render(); } }, 'Suivantes ›'))) : null;
+
+  return [
+    head('Infolettre', null,
+      h('button', { onclick: () => importDialog(render) }, 'Importer'),
+      h('button', { onclick: (e) => busy(e.currentTarget, () => exportCsv().catch((err) => toast(err.message, 'error'))) }, 'Exporter (CSV)'),
+      h('button', { class: 'primary', onclick: () => subscriberDialog(null, render) }, 'Ajouter une abonnée')),
+    nlTabs('abonnees'), smtpNotice(st), stats,
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('div', { class: 'row', style: 'flex:1' }, search, filter)),
+      list.data.length
+        ? h('table', null,
+            h('thead', null, h('tr', null, h('th', null, 'Courriel'), h('th', { class: 'hide-sm' }, 'Source'), h('th', { class: 'hide-sm' }, 'Inscription'), h('th', { class: 'num' }, 'Statut'), h('th', null, ''))),
+            h('tbody', null, rows))
+        : h('div', { class: 'empty' }, nlState.q || nlState.status ? 'Aucun résultat.' : 'Aucune abonnée pour l’instant. Le formulaire du pied de page du site recueille les inscriptions.'),
+      pager),
+  ];
+}
+
+async function campaignsView() {
+  const [st, { data }] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', '/api/admin/newsletter/campaigns')]);
+  const body = data.length
+    ? h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Sujet'), h('th', { class: 'hide-sm' }, 'Créée'), h('th', { class: 'num' }, 'Envoyés'), h('th', { class: 'num' }, 'Statut'))),
+        h('tbody', null, data.map((c) => h('tr', { tabindex: 0, onclick: () => go(`#/infolettre/${c.id}`), onkeydown: (e) => e.key === 'Enter' && go(`#/infolettre/${c.id}`) },
+          h('td', null, h('strong', null, c.subject)),
+          h('td', { class: 'hide-sm' }, formatDate(c.created_at)),
+          h('td', { class: 'num' }, c.total ? `${c.sent} / ${c.total}${c.failed ? ` · ${c.failed} échec${c.failed > 1 ? 's' : ''}` : ''}` : '—'),
+          h('td', { class: 'num' }, h('span', { class: `badge ${CAMPAIGN_BADGE[c.status]}` }, CAMPAIGN_STATUS[c.status]))))))
+    : h('div', { class: 'empty' }, 'Aucune campagne pour l’instant.');
+  return [
+    head('Infolettre', null, h('a', { class: 'btn primary', href: '#/infolettre/nouvelle' }, 'Nouvelle campagne')),
+    nlTabs('campagnes'), smtpNotice(st), h('div', { class: 'card' }, body),
+  ];
+}
+
+async function campaignEditView(id) {
+  const isNew = id === 'nouvelle';
+  const [st, c] = await Promise.all([
+    api('GET', '/api/admin/newsletter/status'),
+    isNew ? { subject: '', body: '<p>Bonjour,</p><p>Votre message ici…</p>', status: 'draft' } : api('GET', `/api/admin/newsletter/campaigns/${id}`),
+  ]);
+  const locked = c.status !== 'draft';
+  const subject = h('input', { name: 'subject', value: c.subject, required: true, maxlength: 300, disabled: locked });
+  const editor = richEditor('body', c.body);
+  if (locked) editor.el.querySelectorAll('[contenteditable], button, select, textarea').forEach((el) => { el.setAttribute('contenteditable', 'false'); el.disabled = true; });
+
+  let campaignId = isNew ? null : c.id;
+  const saveDraft = async () => {
+    const payload = { subject: subject.value, body: editor.value };
+    const saved = campaignId ? await api('PUT', `/api/admin/newsletter/campaigns/${campaignId}`, payload) : await api('POST', '/api/admin/newsletter/campaigns', payload);
+    campaignId = saved.id;
+    return saved;
+  };
+
+  const testTo = h('input', { type: 'email', placeholder: 'votre courriel', 'aria-label': 'Courriel de test', style: 'width:220px' });
+  const testBtn = h('button', { type: 'button', onclick: (e) => busy(e.currentTarget, async () => {
+    try {
+      if (!locked) await saveDraft();
+      await api('POST', `/api/admin/newsletter/campaigns/${campaignId}/test`, { to: testTo.value });
+      toast(`Courriel de test envoyé à ${testTo.value}`);
+    } catch (err) { toast(err.message, 'error'); }
+  }) }, 'Envoyer un test');
+
+  const bar = h('div', { style: 'height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin-top:12px' }, h('div', { style: 'height:100%;width:0;background:var(--accent);transition:width .3s' }));
+  const progress = h('p', { class: 'muted', style: 'margin:8px 0 0' });
+  const sendBtn = h('button', { type: 'button', class: 'primary', disabled: !st.smtp_configured || c.status === 'sent', onclick: (e) => busy(e.currentTarget, async () => {
+    try {
+      if (c.status === 'draft') {
+        await saveDraft();
+        const n = st.counts.subscribed;
+        if (!confirm(`Envoyer « ${subject.value} » à ${n} abonnée${n > 1 ? 's' : ''} ? L’envoi ne peut pas être annulé.`)) return;
+        await api('POST', `/api/admin/newsletter/campaigns/${campaignId}/send`);
+        c.status = 'sending';
+      }
+      let sent = 0, failed = 0, remaining = 1, total = null;
+      while (remaining > 0) {
+        const r = await api('POST', `/api/admin/newsletter/campaigns/${campaignId}/batch`);
+        sent += r.sent; failed += r.failed; remaining = r.remaining;
+        total ??= sent + failed + remaining;
+        bar.firstChild.style.width = `${total ? Math.round(((total - remaining) / total) * 100) : 100}%`;
+        progress.textContent = `${sent} envoyé${sent > 1 ? 's' : ''}, ${failed} échec${failed > 1 ? 's' : ''}, ${remaining} restant${remaining > 1 ? 's' : ''}`;
+        if (remaining && !r.sent && !r.failed) throw new Error('L’envoi n’avance plus. Vérifiez les réglages SMTP, puis reprenez.');
+      }
+      toast('Campagne envoyée');
+      go('#/infolettre/campagnes');
+    } catch (err) { toast(`${err.message} Vous pouvez reprendre l’envoi.`, 'error'); }
+  }) }, c.status === 'sending' ? 'Reprendre l’envoi' : `Envoyer à ${st.counts.subscribed} abonnée${st.counts.subscribed > 1 ? 's' : ''}`);
+
+  const save = h('button', { type: 'submit', disabled: locked }, isNew ? 'Créer le brouillon' : 'Enregistrer le brouillon');
+  const form = h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    busy(save, async () => {
+      try { const saved = await saveDraft(); toast('Brouillon enregistré'); if (isNew) go(`#/infolettre/${saved.id}`); }
+      catch (err) { showFormError(form, err); }
+    });
+  } },
+    smtpNotice(st),
+    h('div', { class: 'card' }, h('div', { class: 'card-body grid' },
+      h('div', { class: 'full' }, field('Sujet', subject)),
+      h('div', { class: 'full' }, group('Contenu', editor.el, 'le nom du commerce, l’adresse et le lien de désabonnement sont ajoutés automatiquement')))),
+    h('div', { class: 'card' }, h('div', { class: 'card-body' },
+      h('div', { class: 'row' }, testTo, testBtn),
+      c.status !== 'sent' ? h('div', { style: 'margin-top:16px' }, sendBtn, bar, progress) : h('p', { class: 'muted', style: 'margin:12px 0 0' }, `Envoyée le ${formatDate(c.sent_at)}.`))),
+    h('div', { class: 'sticky-actions' },
+      isNew || c.status === 'sending' ? h('span') : deleteButton('Supprimer', `Supprimer la campagne « ${c.subject} » ?`, `/api/admin/newsletter/campaigns/${c.id}`, '#/infolettre/campagnes'),
+      save));
+  return [head(isNew ? 'Nouvelle campagne' : c.subject, h('a', { href: '#/infolettre/campagnes' }, 'Infolettre › Campagnes')), form];
+}
+
 // ---------- routeur ----------
 
 async function loadSiteUrl() {
@@ -847,6 +1094,7 @@ async function render() {
     medias: mediaView,
     reglages: settingsView,
     confidentialite: privacyView,
+    infolettre: () => (id === 'campagnes' ? campaignsView() : id ? campaignEditView(id) : newsletterView()),
   };
   const view = views[section] || pagesView;
   app.replaceChildren(shell(h('p', { class: 'muted' }, 'Chargement…')));
