@@ -17,7 +17,7 @@ Built into the site Worker:
 ```sh
 npm ci
 npx wrangler login                                   # or CLOUDFLARE_API_TOKEN
-npx wrangler d1 create lingerie-infolettre            # paste the database_id into wrangler.jsonc
+npm run deploy                                        # first deploy creates the D1 database automatically
 npx wrangler d1 migrations apply lingerie-infolettre --remote
 
 # SMTP provider for lingeriechristine.ca (any provider with SMTP on 587/465:
