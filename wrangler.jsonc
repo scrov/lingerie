@@ -7,6 +7,7 @@
 	"name": "web",
 	"main": "./dist/server/server.mjs",
 	"compatibility_date": "2026-10-23",
+	"compatibility_flags": ["nodejs_compat"],
 	"assets": {
 		"binding": "ASSETS",
 		"directory": "./dist/browser"
@@ -14,7 +15,26 @@
 	"observability": {
 		"enabled": true
 	},
-	"upload_source_maps": true
+	"upload_source_maps": true,
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "lingerie-infolettre",
+			// No database_id: wrangler creates the database on first deploy and keeps it bound.
+			"migrations_dir": "migrations"
+		}
+	],
+	"vars": {
+		"SITE_URL": "https://lingeriechristine.ca",
+		"NEWSLETTER_FROM": "infolettre@lingeriechristine.ca",
+		"NEWSLETTER_FROM_NAME": "Lingerie & maillots Christine",
+		"NEWSLETTER_POSTAL_ADDRESS": "1085 boulevard Lachapelle, Saint-Jérôme (Québec) J7Z 7M4",
+		"NEWSLETTER_FORWARD_TO": "",
+		"SMTP_HOST": "",
+		"SMTP_PORT": "587",
+		"SMTP_SECURE": "false"
+	}
+	// Secrets (set with `wrangler secret put`): SMTP_USER, SMTP_PASS, ADMIN_TOKEN
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement

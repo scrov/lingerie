@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Infolettre · Administration</title>
+<style>
+  :root { --brand:#2e578c; --brand-d:#244670; --bg:#f5f4f7; --card:#fff; --line:#e3e1e7; --muted:#6b6875; --ok:#2f7d4f; --warn:#a86a00; --bad:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; background:var(--bg); color:#222; }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:12px 24px; display:flex; align-items:center; gap:16px; }
+  header h1 { font-size:17px; margin:0; color:var(--brand); }
+  header .sp { flex:1; }
+  nav button { background:none; border:0; padding:8px 12px; font:inherit; cursor:pointer; color:var(--muted); border-bottom:2px solid transparent; }
+  nav button.on { color:var(--brand); border-color:var(--brand); font-weight:600; }
+  main { max-width:1100px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:20px; margin-bottom:20px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:20px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .stat b { display:block; font-size:24px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  input, select, textarea { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  input:focus, select:focus, textarea:focus { outline:2px solid var(--brand); outline-offset:-1px; }
+  textarea { width:100%; min-height:260px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px; }
+  button.b { font:inherit; padding:7px 14px; border-radius:6px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button.b:hover { background:#f0eef3; }
+  button.p { background:var(--brand); border-color:var(--brand); color:#fff; }
+  button.p:hover { background:var(--brand-d); }
+  button.d { color:var(--bad); }
+  button:disabled { opacity:.5; cursor:default; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; font-weight:600; }
+  td.n { font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--muted); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; background:#eee; }
+  .pill.subscribed, .pill.sent { background:#e3f2e8; color:var(--ok); }
+  .pill.pending, .pill.sending { background:#fdf1da; color:var(--warn); }
+  .pill.unsubscribed, .pill.bounced { background:#f8e4e2; color:var(--bad); }
+  .pill.draft { background:#e8eef6; color:var(--brand); }
+  .muted { color:var(--muted); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:800px) { .grid2 { grid-template-columns:1fr; } }
+  iframe { width:100%; height:520px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  dialog { border:1px solid var(--line); border-radius:10px; padding:20px; width:min(420px,92vw); }
+  dialog::backdrop { background:rgba(20,20,30,.35); }
+  dialog label { display:block; margin:10px 0 4px; font-weight:600; }
+  dialog input, dialog select { width:100%; }
+  .progress { height:8px; background:#eee; border-radius:99px; overflow:hidden; margin:8px 0; }
+  .progress i { display:block; height:100%; background:var(--brand); width:0; transition:width .3s; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#222; color:#fff; padding:10px 16px; border-radius:6px; display:none; z-index:10; }
+  #login { max-width:380px; margin:12vh auto; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+
+<div id="login" class="card hidden">
+  <h2 style="margin-top:0;color:var(--brand)">Infolettre · Administration</h2>
+  <p class="muted">Entrez le jeton d'administration (secret <code>ADMIN_TOKEN</code>).</p>
+  <form id="loginForm" class="row">
+    <input id="tokenInput" type="password" autocomplete="current-password" placeholder="Jeton" required style="flex:1">
+    <button class="b p">Entrer</button>
+  </form>
+  <p id="loginErr" style="color:var(--bad)"></p>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <h1>Infolettre</h1>
+    <nav>
+      <button data-tab="subs" class="on">Abonnées</button>
+      <button data-tab="camps">Campagnes</button>
+    </nav>
+    <span class="sp"></span>
+    <a href="/" class="muted">Voir le site</a>
+    <button class="b" id="logout">Déconnexion</button>
+  </header>
+
+  <main>
+    <section id="tab-subs">
+      <div class="stats">
+        <div class="stat"><b id="st-subscribed">–</b><span>Abonnées actives</span></div>
+        <div class="stat"><b id="st-pending">–</b><span>En attente</span></div>
+        <div class="stat"><b id="st-unsubscribed">–</b><span>Désabonnées</span></div>
+        <div class="stat"><b id="st-bounced">–</b><span>Rejetées</span></div>
+      </div>
+      <div class="card">
+        <div class="row">
+          <input id="q" type="search" placeholder="Rechercher courriel ou nom…" style="flex:1;min-width:200px">
+          <select id="fStatus">
+            <option value="">Tous les statuts</option>
+            <option value="subscribed">Abonnée</option>
+            <option value="pending">En attente</option>
+            <option value="unsubscribed">Désabonnée</option>
+            <option value="bounced">Rejetée</option>
+          </select>
+          <button class="b p" id="addSub">+ Ajouter</button>
+          <button class="b" id="importBtn">Importer CSV</button>
+          <button class="b" id="exportBtn">Exporter CSV</button>
+        </div>
+        <table>
+          <thead><tr><th>Courriel</th><th>Nom</th><th>Statut</th><th>Source</th><th>Inscrite le</th><th></th></tr></thead>
+          <tbody id="subRows"></tbody>
+        </table>
+        <div class="row" style="margin-top:12px">
+          <span class="muted" id="pageInfo"></span><span style="flex:1"></span>
+          <button class="b" id="prev">‹ Précédent</button><button class="b" id="next">Suivant ›</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-camps" class="hidden">
+      <div class="card">
+        <div class="row"><h3 style="margin:0;flex:1">Campagnes</h3><button class="b p" id="newCamp">+ Nouvelle campagne</button></div>
+        <table>
+          <thead><tr><th>Sujet</th><th>Statut</th><th>Envoyés</th><th>Créée le</th><th></th></tr></thead>
+          <tbody id="campRows"></tbody>
+        </table>
+      </div>
+
+      <div class="card hidden" id="editor">
+        <h3 style="margin-top:0" id="edTitle">Nouvelle campagne</h3>
+        <div class="row"><input id="edSubject" placeholder="Sujet du courriel" style="flex:1" maxlength="300"></div>
+        <div class="grid2">
+          <div>
+            <div class="muted" style="margin-bottom:4px">Contenu HTML (l'en-tête, l'adresse et le lien de désabonnement sont ajoutés automatiquement)</div>
+            <textarea id="edHtml" spellcheck="false"></textarea>
+            <div class="muted" style="margin:8px 0 4px">Version texte (facultatif — générée à partir du HTML si vide)</div>
+            <textarea id="edText" style="min-height:100px"></textarea>
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom:4px">Aperçu</div>
+            <iframe id="preview" sandbox title="Aperçu"></iframe>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="b p" id="saveCamp">Enregistrer le brouillon</button>
+          <input id="testTo" type="email" placeholder="courriel de test" style="width:220px">
+          <button class="b" id="testCamp">Envoyer un test</button>
+          <span style="flex:1"></span>
+          <button class="b" id="closeEd">Fermer</button>
+        </div>
+        <div id="sendBox" class="hidden">
+          <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
+          <div class="row"><button class="b p" id="sendCamp">Envoyer à toutes les abonnées actives</button><span id="sendInfo" class="muted"></span></div>
+          <div class="progress"><i id="bar"></i></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="subDlg">
+  <form method="dialog" id="subForm">
+    <h3 style="margin:0" id="subDlgTitle">Abonnée</h3>
+    <label for="sEmail">Courriel</label><input id="sEmail" type="email" required maxlength="254">
+    <label for="sName">Nom</label><input id="sName" maxlength="200">
+    <label for="sStatus">Statut</label>
+    <select id="sStatus">
+      <option value="subscribed">Abonnée</option>
+      <option value="pending">En attente</option>
+      <option value="unsubscribed">Désabonnée</option>
+      <option value="bounced">Rejetée</option>
+    </select>
+    <p class="muted" style="font-size:12px">N'ajoutez que des personnes ayant consenti à recevoir l'infolettre (LCAP).</p>
+    <div class="row" style="justify-content:flex-end;margin:16px 0 0">
+      <button class="b" value="cancel" formnovalidate>Annuler</button>
+      <button class="b p" value="ok">Enregistrer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="importDlg">
+  <form method="dialog">
+    <h3 style="margin:0">Importer des abonnées</h3>
+    <p class="muted">Une ligne par personne : <code>courriel,nom</code>. Les doublons sont ignorés. Importez uniquement des personnes ayant consenti.</p>
+    <textarea id="importText" style="min-height:160px" placeholder="marie@exemple.ca,Marie Tremblay"></textarea>
+    <input type="file" id="importFile" accept=".csv,text/csv,text/plain" style="margin-top:8px;width:100%">
+    <div class="row" style="justify-content:flex-end;margin:16px 0 0">
+      <button class="b" value="cancel" formnovalidate>Annuler</button>
+      <button class="b p" value="ok">Importer</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status"></div>
+
+<script>
+(() => {
+  const API = '/api/admin/infolettre';
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const fmt = (d) => d ? new Date(d).toLocaleString('fr-CA', { dateStyle:'medium', timeStyle:'short' }) : '';
+  const LABEL = { subscribed:'Abonnée', pending:'En attente', unsubscribed:'Désabonnée', bounced:'Rejetée', draft:'Brouillon', sending:'Envoi en cours', sent:'Envoyée' };
+  let token = sessionStorage.getItem('nl_token') || '';
+  const page = { offset:0, limit:50, total:0 };
+  let subs = [], editId = null, campId = null;
+
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 3500); }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(API + path, {
+      ...opts,
+      headers: { authorization: 'Bearer ' + token, ...(opts.body ? { 'content-type':'application/json' } : {}), ...(opts.headers || {}) },
+    });
+    if (res.status === 401) { logout(); throw new Error('Jeton invalide.'); }
+    const ct = res.headers.get('content-type') || '';
+    const data = ct.includes('json') ? await res.json() : await res.blob();
+    if (!res.ok) throw new Error(data.error || 'Erreur ' + res.status);
+    return data;
+  }
+
+  function logout() { token = ''; sessionStorage.removeItem('nl_token'); $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); }
+
+  $('#loginForm').onsubmit = async (e) => {
+    e.preventDefault(); token = $('#tokenInput').value.trim();
+    try { await api('/abonnees?limit=1'); sessionStorage.setItem('nl_token', token); start(); }
+    catch (err) { $('#loginErr').textContent = err.message; }
+  };
+  $('#logout').onclick = logout;
+
+  document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x === b));
+    $('#tab-subs').classList.toggle('hidden', b.dataset.tab !== 'subs');
+    $('#tab-camps').classList.toggle('hidden', b.dataset.tab !== 'camps');
+    if (b.dataset.tab === 'camps') loadCamps();
+  });
+
+  /* ---------- Subscribers ---------- */
+  async function loadSubs() {
+    const p = new URLSearchParams({ q: $('#q').value, status: $('#fStatus').value, limit: page.limit, offset: page.offset });
+    const d = await api('/abonnees?' + p);
+    subs = d.subscribers; page.total = d.total;
+    for (const k of ['subscribed','pending','unsubscribed','bounced']) $('#st-' + k).textContent = (d.counts[k] || 0).toLocaleString('fr-CA');
+    $('#subRows').innerHTML = subs.length ? subs.map((s) => `<tr>
+      <td>${esc(s.email)}</td><td>${esc(s.name)}</td>
+      <td><span class="pill ${s.status}">${LABEL[s.status]}</span></td>
+      <td class="muted">${esc(s.source)}</td><td class="n">${fmt(s.created_at)}</td>
+      <td style="text-align:right;white-space:nowrap"><button class="b" data-edit="${s.id}">Modifier</button> <button class="b d" data-del="${s.id}">Supprimer</button></td>
+    </tr>`).join('') : '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">Aucune abonnée.</td></tr>';
+    const end = Math.min(page.offset + page.limit, page.total);
+    $('#pageInfo').textContent = page.total ? `${page.offset + 1}–${end} sur ${page.total}` : '';
+    $('#prev').disabled = page.offset === 0; $('#next').disabled = end >= page.total;
+  }
+  let qt; $('#q').oninput = () => { clearTimeout(qt); qt = setTimeout(() => { page.offset = 0; loadSubs(); }, 250); };
+  $('#fStatus').onchange = () => { page.offset = 0; loadSubs(); };
+  $('#prev').onclick = () => { page.offset = Math.max(0, page.offset - page.limit); loadSubs(); };
+  $('#next').onclick = () => { page.offset += page.limit; loadSubs(); };
+
+  function openSub(s) {
+    editId = s ? s.id : null;
+    $('#subDlgTitle').textContent = s ? 'Modifier l’abonnée' : 'Ajouter une abonnée';
+    $('#sEmail').value = s ? s.email : ''; $('#sName').value = s ? (s.name || '') : ''; $('#sStatus').value = s ? s.status : 'subscribed';
+    $('#subDlg').showModal();
+  }
+  $('#addSub').onclick = () => openSub(null);
+  $('#subDlg').onclose = async () => {
+    if ($('#subDlg').returnValue !== 'ok') return;
+    const body = JSON.stringify({ email: $('#sEmail').value, name: $('#sName').value, status: $('#sStatus').value });
+    try {
+      await api('/abonnees' + (editId ? '/' + editId : ''), { method: editId ? 'PUT' : 'POST', body });
+      toast(editId ? 'Abonnée modifiée.' : 'Abonnée ajoutée.'); loadSubs();
+    } catch (e) { toast(e.message); }
+  };
+  $('#subRows').onclick = async (e) => {
+    const ed = e.target.dataset.edit, del = e.target.dataset.del;
+    if (ed) openSub(subs.find((s) => s.id == ed));
+    if (del) {
+      const s = subs.find((x) => x.id == del);
+      if (!confirm(`Supprimer définitivement ${s.email} ?\n(Pour respecter un désabonnement, préférez le statut « Désabonnée ».)`)) return;
+      try { await api('/abonnees/' + del, { method:'DELETE' }); toast('Supprimée.'); loadSubs(); } catch (err) { toast(err.message); }
+    }
+  };
+
+  $('#exportBtn').onclick = async () => {
+    try {
+      const blob = await api('/abonnees/export');
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'abonnees-infolettre.csv' });
+      a.click(); URL.revokeObjectURL(a.href);
+    } catch (e) { toast(e.message); }
+  };
+  $('#importBtn').onclick = () => { $('#importText').value = ''; $('#importFile').value = ''; $('#importDlg').showModal(); };
+  $('#importFile').onchange = async (e) => { const f = e.target.files[0]; if (f) $('#importText').value = await f.text(); };
+  $('#importDlg').onclose = async () => {
+    if ($('#importDlg').returnValue !== 'ok') return;
+    try {
+      const r = await api('/abonnees/import', { method:'POST', body: JSON.stringify({ csv: $('#importText').value }) });
+      toast(`${r.imported} importée(s), ${r.duplicates} doublon(s), ${r.invalid} ligne(s) invalide(s).`); loadSubs();
+    } catch (e) { toast(e.message); }
+  };
+
+  /* ---------- Campaigns ---------- */
+  async function loadCamps() {
+    const { campaigns } = await api('/campagnes');
+    $('#campRows').innerHTML = campaigns.length ? campaigns.map((c) => `<tr>
+      <td>${esc(c.subject)}</td><td><span class="pill ${c.status}">${LABEL[c.status]}</span></td>
+      <td class="n">${c.total ? `${c.sent} / ${c.total}${c.failed ? ` (${c.failed} échec)` : ''}` : '–'}</td>
+      <td class="n">${fmt(c.created_at)}</td>
+      <td style="text-align:right;white-space:nowrap"><button class="b" data-open="${c.id}">${c.status === 'draft' ? 'Modifier' : c.status === 'sending' ? 'Reprendre' : 'Voir'}</button>
+      ${c.status !== 'sending' ? `<button class="b d" data-cdel="${c.id}">Supprimer</button>` : ''}</td>
+    </tr>`).join('') : '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">Aucune campagne.</td></tr>';
+  }
+  function preview() {
+    $('#preview').srcdoc = `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6;color:#333;padding:16px;max-width:600px;margin:auto">${$('#edHtml').value}
+      <hr style="border:0;border-top:1px solid #eee;margin-top:24px"><p style="font-size:12px;color:#888;text-align:center">Pied de page : adresse + lien « Se désabonner »</p></div>`;
+  }
+  $('#edHtml').oninput = preview;
+  function openEditor(c) {
+    campId = c ? c.id : null;
+    const locked = c && c.status !== 'draft';
+    $('#edTitle').textContent = c ? (locked ? 'Campagne' : 'Modifier la campagne') : 'Nouvelle campagne';
+    $('#edSubject').value = c ? c.subject : ''; $('#edHtml').value = c ? c.html : '<h2>Bonjour!</h2>\n<p>Votre message ici…</p>'; $('#edText').value = c ? c.text : '';
+    for (const el of ['#edSubject','#edHtml','#edText','#saveCamp']) $(el).disabled = !!locked;
+    $('#sendBox').classList.toggle('hidden', !c || c.status === 'sent');
+    $('#sendCamp').textContent = c && c.status === 'sending' ? 'Reprendre l’envoi' : 'Envoyer à toutes les abonnées actives';
+    $('#sendInfo').textContent = ''; $('#bar').style.width = '0';
+    $('#editor').classList.remove('hidden'); preview(); $('#editor').scrollIntoView({ behavior:'smooth' });
+  }
+  $('#newCamp').onclick = () => openEditor(null);
+  $('#closeEd').onclick = () => $('#editor').classList.add('hidden');
+  $('#campRows').onclick = async (e) => {
+    const o = e.target.dataset.open, d = e.target.dataset.cdel;
+    if (o) openEditor(await api('/campagnes/' + o));
+    if (d && confirm('Supprimer cette campagne ?')) { await api('/campagnes/' + d, { method:'DELETE' }); loadCamps(); }
+  };
+  async function save() {
+    const body = JSON.stringify({ subject: $('#edSubject').value, html: $('#edHtml').value, text: $('#edText').value });
+    const r = await api('/campagnes' + (campId ? '/' + campId : ''), { method: campId ? 'PUT' : 'POST', body });
+    campId = r.id; $('#sendBox').classList.remove('hidden'); loadCamps();
+  }
+  $('#saveCamp').onclick = async () => { try { await save(); toast('Brouillon enregistré.'); } catch (e) { toast(e.message); } };
+  $('#testCamp').onclick = async () => {
+    try {
+      if (!$('#saveCamp').disabled) await save();
+      await api(`/campagnes/${campId}/test`, { method:'POST', body: JSON.stringify({ to: $('#testTo').value }) });
+      toast('Courriel de test envoyé.');
+    } catch (e) { toast(e.message); }
+  };
+  $('#sendCamp').onclick = async () => {
+    const btn = $('#sendCamp');
+    try {
+      const c = await api('/campagnes/' + campId);
+      if (c.status === 'draft') {
+        await save();
+        if (!confirm(`Envoyer « ${$('#edSubject').value} » à ${$('#st-subscribed').textContent} abonnée(s) active(s) ? Cette action est irréversible.`)) return;
+        await api(`/campagnes/${campId}/envoyer`, { method:'POST' });
+      }
+      btn.disabled = true; for (const el of ['#edSubject','#edHtml','#edText','#saveCamp']) $(el).disabled = true;
+      let sent = 0, failed = 0, remaining = 1, total = null;
+      while (remaining > 0) {
+        const r = await api(`/campagnes/${campId}/lot`, { method:'POST' });
+        sent += r.sent; failed += r.failed; remaining = r.remaining;
+        if (total === null) total = sent + failed + remaining;
+        $('#bar').style.width = (total ? ((total - remaining) / total) * 100 : 100) + '%';
+        $('#sendInfo').textContent = `${sent} envoyé(s), ${failed} échec(s), ${remaining} restant(s)`;
+        if (r.sent + r.failed === 0 && remaining > 0) throw new Error('Aucun progrès — vérifiez la configuration SMTP.');
+      }
+      toast('Campagne envoyée.'); $('#sendBox').classList.add('hidden'); loadCamps();
+    } catch (e) { toast(e.message + ' — vous pouvez reprendre l’envoi.'); loadCamps(); }
+    finally { btn.disabled = false; }
+  };
+
+  function start() { $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); loadSubs().catch((e) => toast(e.message)); }
+  if (token) start(); else $('#login').classList.remove('hidden');
+})();
+</script>
+</body>
+</html>
