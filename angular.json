@@ -36,7 +36,8 @@
               "entry": "src/server.ts",
               "platform": "neutral"
             },
-            "outputPath": "dist"
+            "outputPath": "dist",
+            "externalDependencies": ["cloudflare:sockets", "cloudflare:email"]
           },
           "configurations": {
             "production": {

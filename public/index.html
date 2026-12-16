@@ -577,6 +577,40 @@ Lingerie & maillots Christine<br/>
 <!-- CONTACT NO MAP SECTION ################################ -->
 
 <!-- ################################ FOOTER SECTION -->
+<!-- Infolettre -->
+<section id="infolettre" style="background:#f4f1f4;padding:40px 0;">
+<div class="container text-center">
+<h3 style="color:#2e578c;margin-top:0;">Abonnez-vous à notre infolettre</h3>
+<p>Nouveautés, conseils et promotions exclusives, directement dans votre boîte courriel.</p>
+<form id="infolettreForm" method="post" action="/api/infolettre/abonnement" class="form-inline" style="max-width:640px;margin:0 auto;">
+<input type="text" name="name" maxlength="200" class="form-control" placeholder="Prénom" aria-label="Prénom" style="margin:4px;">
+<input type="email" name="email" maxlength="254" required class="form-control" placeholder="* Courriel" aria-label="Courriel" style="margin:4px;min-width:240px;">
+<input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;">
+<button type="submit" class="btn btn-primary" style="margin:4px;">M’ABONNER</button>
+<div class="checkbox" style="display:block;margin-top:8px;font-size:13px;">
+<label><input type="checkbox" name="consent" required> J’accepte de recevoir l’infolettre de Lingerie &amp; maillots Christine. Je peux me désabonner en tout temps.</label>
+</div>
+<p id="infolettreMsg" role="status" style="margin-top:10px;font-weight:bold;"></p>
+</form>
+</div>
+</section>
+<script>
+(function () {
+  var f = document.getElementById('infolettreForm');
+  if (!f || !window.fetch) return;
+  f.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var msg = document.getElementById('infolettreMsg'), btn = f.querySelector('button');
+    btn.disabled = true;
+    fetch(f.action, { method: 'POST', body: new FormData(f), headers: { accept: 'application/json' } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { msg.style.color = d.error ? '#b3261e' : '#2f7d4f'; msg.textContent = d.error || d.message; if (!d.error) f.reset(); })
+      .catch(function () { msg.style.color = '#b3261e'; msg.textContent = 'Erreur réseau, veuillez réessayer.'; })
+      .then(function () { btn.disabled = false; });
+  });
+})();
+</script>
+
 <footer id="footer">
 <div class="container">
 
