@@ -146,9 +146,15 @@ async function proxyCms(request: Request, env: Env, url: URL): Promise<Response>
 	return env.CMS.fetch(new Request(`https://cms.lingeriechristine.ca${url.pathname}${url.search}`, { method: request.method, headers }));
 }
 
+/** Other public hostnames of this Worker; they redirect permanently to PUBLIC_ORIGIN. */
+const REDIRECT_HOSTS = new Set(['www.lingeriechristine.ca', 'lingerie.scrov.app']);
+
 export default {
 	async fetch(request, env): Promise<Response> {
 		const url = new URL(request.url);
+		if (REDIRECT_HOSTS.has(url.hostname)) {
+			return Response.redirect(`${env.PUBLIC_ORIGIN}${url.pathname}${url.search}`, 301);
+		}
 		if (url.pathname.startsWith('/cms/')) return proxyCms(request, env, url);
 		// The container trusts these headers, so always overwrite whatever the visitor sent.
 		const headers = new Headers(request.headers);
