@@ -23,7 +23,12 @@
   "vars": { "NEWSLETTER_FROM": "infolettre@lingeriechristine.ca" },
 
   "workers_dev": true,
-  "routes": [{ "pattern": "lingerie-cms.scrov.app", "custom_domain": true }]
+  // cms.lingeriechristine.ca is the CMS. The old lingerie-cms.scrov.app address stays attached so media links saved
+  // in content keep working; everything else there redirects to the new address (src/index.ts).
+  "routes": [
+    { "pattern": "cms.lingeriechristine.ca", "custom_domain": true },
+    { "pattern": "lingerie-cms.scrov.app", "custom_domain": true }
+  ]
 
   // Secret (not in this file): ADMIN_TOKEN — `npx wrangler secret put ADMIN_TOKEN`
 }

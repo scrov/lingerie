@@ -144,7 +144,10 @@ async function openSmtp(env: Env, b: Brand): Promise<SmtpConnection> {
  */
 function absolutize(html: string, b: Brand): string {
   let out = html.replace(/(src|href)="\/(?!\/)/g, `$1="${b.siteUrl}/`);
-  if (b.cmsOrigin && b.cmsOrigin !== b.siteUrl) out = out.split(`"${b.cmsOrigin}/media/`).join(`"${b.siteUrl}/cms/media/`);
+  // Media links saved with the CMS's own address (current or former) become links through the public site.
+  for (const origin of new Set([b.cmsOrigin, 'https://lingerie-cms.scrov.app'])) {
+    if (origin && origin !== b.siteUrl) out = out.split(`"${origin}/media/`).join(`"${b.siteUrl}/cms/media/`);
+  }
   return out;
 }
 

@@ -7,7 +7,7 @@ import type { Env } from '../src/env';
 import { ADMIN_TOKEN, makeEnv } from './fakes';
 
 const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
-const ORIGIN = 'https://lingerie-cms.scrov.app';
+const ORIGIN = 'https://cms.lingeriechristine.ca';
 
 let env: Env;
 let ctx: ReturnType<typeof makeEnv>;
@@ -64,6 +64,17 @@ describe('public API', () => {
     assert.equal(s.json.phone, '450-304-3555');
     assert.equal(s.json.hours.length, 6);
     assert.equal(s.res.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(s.json.site_url, 'https://lingeriechristine.ca');
+  });
+
+  test('the old lingerie-cms.scrov.app address serves media only and redirects the rest', async () => {
+    const admin = await worker.fetch(new Request('https://lingerie-cms.scrov.app/admin/?x=1'), env);
+    assert.equal(admin.status, 301);
+    assert.equal(admin.headers.get('Location'), 'https://cms.lingeriechristine.ca/admin/?x=1');
+    const api = await worker.fetch(new Request('https://lingerie-cms.scrov.app/api/settings'), env);
+    assert.equal(api.status, 301);
+    const media = await worker.fetch(new Request('https://lingerie-cms.scrov.app/media/2026/none.jpg'), env);
+    assert.equal(media.status, 404);
   });
 
   test('preflight, wrong method, unknown endpoint', async () => {

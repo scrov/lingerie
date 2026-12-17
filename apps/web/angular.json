@@ -32,6 +32,8 @@
             "outputMode": "server",
             "security": {
               "allowedHosts": [
+                "lingeriechristine.ca",
+                "www.lingeriechristine.ca",
                 "lingerie.scrov.app",
                 "localhost"
               ]

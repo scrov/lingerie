@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 /**
- * Front Worker for lingerie.scrov.app.
+ * Front Worker for lingeriechristine.ca.
  *
  *   visitor ─▶ static asset? ─yes─▶ served from ./dist/browser by Workers Static Assets (this code never runs)
  *                  │ no
@@ -92,7 +92,7 @@ export class Storefront extends DurableObject<Env> {
 		}
 		await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
 		// Content requests go straight to the CMS Worker instead of out to the internet and back through
-		// lingerie-cms.scrov.app, whose zone may challenge non-browser traffic. Lasts until the container stops.
+		// cms.lingeriechristine.ca, whose zone may challenge non-browser traffic. Lasts until the container stops.
 		await container.interceptOutboundHttp(CMS_HOST, this.env.CMS);
 
 		const port = container.getTcpPort(PORT);
@@ -132,7 +132,7 @@ async function proxyCms(request: Request, env: Env, url: URL): Promise<Response>
 		const headers = new Headers({ Accept: request.headers.get('Accept') ?? '*/*' });
 		const type = request.headers.get('Content-Type');
 		if (type) headers.set('Content-Type', type);
-		return env.CMS.fetch(new Request(`https://lingerie-cms.scrov.app${url.pathname}${url.search}`, { method: 'POST', headers, body }));
+		return env.CMS.fetch(new Request(`https://cms.lingeriechristine.ca${url.pathname}${url.search}`, { method: 'POST', headers, body }));
 	}
 	if (request.method !== 'GET' && request.method !== 'HEAD') {
 		return new Response('Méthode non permise', { status: 405, headers: { Allow: 'GET, HEAD' } });
@@ -143,7 +143,7 @@ async function proxyCms(request: Request, env: Env, url: URL): Promise<Response>
 		const value = request.headers.get(name);
 		if (value) headers.set(name, value);
 	}
-	return env.CMS.fetch(new Request(`https://lingerie-cms.scrov.app${url.pathname}${url.search}`, { method: request.method, headers }));
+	return env.CMS.fetch(new Request(`https://cms.lingeriechristine.ca${url.pathname}${url.search}`, { method: request.method, headers }));
 }
 
 export default {

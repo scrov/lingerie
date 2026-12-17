@@ -3,7 +3,7 @@ import { DOCUMENT, Injectable, InjectionToken, inject } from '@angular/core';
 import { Observable, catchError, map, of, shareReplay, startWith } from 'rxjs';
 
 /** The CMS Worker's own address (apps/cms). */
-export const PUBLIC_CMS_URL = 'https://lingerie-cms.scrov.app';
+export const PUBLIC_CMS_URL = 'https://cms.lingeriechristine.ca';
 
 /**
  * Base URL for CMS API calls. In the browser: this site's /cms/ path, a same-origin proxy to the CMS (worker/index.ts

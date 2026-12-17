@@ -4,7 +4,7 @@
 interface __BaseEnv_Env {
 	ASSETS: Fetcher;
 	CMS: Fetcher;
-	PUBLIC_ORIGIN: "https://lingerie.scrov.app";
+	PUBLIC_ORIGIN: "https://lingeriechristine.ca";
 	STOREFRONT: DurableObjectNamespace<import("./worker/index").Storefront>;
 }
 declare namespace Cloudflare {

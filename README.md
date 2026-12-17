@@ -5,14 +5,14 @@ Everything runs on Cloudflare.
 
 ```
 apps/
-  web/     Angular 22 storefront, server-rendered     → Worker "lingerie" + Container → https://lingerie.scrov.app
-  cms/     Content API + admin (in French)             → Worker "lingerie-cms"         → https://lingerie-cms.scrov.app
+  web/     Angular 22 storefront, server-rendered     → Worker "lingerie" + Container → https://lingeriechristine.ca
+  cms/     Content API + admin (in French)             → Worker "lingerie-cms"         → https://cms.lingeriechristine.ca
 legacy/
   lingeriechristine.ca/   Snapshot of the old site's HTML (not deployed). Its content was imported into the CMS.
 ```
 
 ```
-Browser ──▶ lingerie.scrov.app
+Browser ──▶ lingeriechristine.ca
               ├─ static file (JS, CSS, /uploads/…)? ──▶ served from the edge (Workers Static Assets)
               ├─ /cms/api/…, /cms/media/… ──▶ Worker "lingerie" ──service binding──┐
               └─ page ──▶ Worker "lingerie" ──▶ Durable Object ──▶ Container: Angular SSR on Node
@@ -22,13 +22,13 @@ Browser ──▶ lingerie.scrov.app
                                                                                     └─▶ R2 "lingerie-media" (uploaded images)
 ```
 
-The storefront never calls `lingerie-cms.scrov.app` over the internet: the scrov.app zone answers non-browser
-clients there with a Cloudflare challenge. The container's requests to `http://cms.internal` are handed to the
+The storefront never calls `cms.lingeriechristine.ca` over the internet: Cloudflare may answer non-browser
+clients there with a challenge. The container's requests to `http://cms.internal` are handed to the
 `CMS` service binding by the front Worker, and browsers read the same API at `/cms/…` on the storefront's own domain.
 
 ## What's where
 
-**Content (CMS).** The admin at `https://lingerie-cms.scrov.app/admin/` has five sections:
+**Content (CMS).** The admin at `https://cms.lingeriechristine.ca/admin/` has five sections:
 
 - **Pages** — product category pages (« Produits » menu), the team page, any other page. Each has a menu section
   (`produits`, `equipe`, or none), a header image and rich-text content. Pages live at `/page/<slug>`.
@@ -110,11 +110,14 @@ cd apps/cms && npx wrangler d1 migrations apply lingerie-cms --remote && npx wra
 cd ../web && npm run deploy          # ng build + wrangler deploy (builds and pushes the container image)
 ```
 
-Both custom domains need the `scrov.app` zone to be on the same Cloudflare account. If `lingerie.scrov.app` is already
-attached elsewhere, Wrangler will say so; detach it there first.
+**Domains.** The storefront is `lingeriechristine.ca`; `www.lingeriechristine.ca` and the former `lingerie.scrov.app`
+redirect to it (301). The CMS is `cms.lingeriechristine.ca`; the former `lingerie-cms.scrov.app` only serves `/media/…`
+(image links saved in content) and redirects everything else. These are Custom Domains in the two `wrangler.jsonc`
+files, so the `lingeriechristine.ca` and `scrov.app` zones must both be on the Cloudflare account that runs the Workers.
+A hostname attached to another Worker (such as the old `lc` site) moves to this one on deploy.
 
 **Recommended:** put Cloudflare Access (Zero Trust → Access → Applications) in front of
-`lingerie-cms.scrov.app/admin*` and `lingerie-cms.scrov.app/api/admin*`. The public API (`/api/…`) and `/media/…`
+`cms.lingeriechristine.ca/admin*` and `cms.lingeriechristine.ca/api/admin*`. The public API (`/api/…`) and `/media/…`
 must stay open for the storefront.
 
 ## Newsletter (infolettre@lingeriechristine.ca)
@@ -125,6 +128,7 @@ mail through an SMTP server over Cloudflare TCP sockets. The admin manages every
 batches of 25 with a progress bar; a send that is cut off can be resumed).
 
 The tables are created automatically on the first request (migration `0004_newsletter.sql` contains the same thing).
+Email links point to the CMS setting `site_url` (Paramètres › Adresse du site public), which is now `https://lingeriechristine.ca`.
 
 **1. SMTP secrets** on the `lingerie-cms` Worker: Settings → Variables and Secrets. Add them as type **Secret**:
 `wrangler deploy` erases plain-text variables added in the dashboard.

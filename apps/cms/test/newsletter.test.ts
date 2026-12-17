@@ -9,7 +9,7 @@ import { buildMessage, type Mail } from '../src/newsletter/smtp';
 import { ADMIN_TOKEN, makeEnv } from './fakes';
 
 const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
-const ORIGIN = 'https://lingerie-cms.scrov.app';
+const ORIGIN = 'https://cms.lingeriechristine.ca';
 const SMTP = { SMTP_HOST: 'smtp.example.ca', SMTP_USER: 'u', SMTP_PASS: 'p' };
 
 let env: Env;
@@ -59,7 +59,7 @@ describe('newsletter: public sign-up', () => {
     const mail = outbox[0]!;
     assert.equal(mail.to.email, 'marie@exemple.ca');
     assert.equal(mail.from.email, 'infolettre@lingeriechristine.ca');
-    assert.match(mail.html, /https:\/\/lingerie\.scrov\.app\/cms\/api\/newsletter\/confirm\?token=/);
+    assert.match(mail.html, /https:\/\/lingeriechristine\.ca\/cms\/api\/newsletter\/confirm\?token=/);
     assert.match(mail.text, /Saint-Jérôme/);
 
     let status = await call('GET', '/api/admin/newsletter/status');
@@ -155,15 +155,16 @@ describe('newsletter: admin', () => {
     await call('POST', '/api/admin/newsletter/subscribers', { email: 'gone@exemple.ca', status: 'unsubscribed' });
     failFor.add('c@exemple.ca');
 
-    const c = await call('POST', '/api/admin/newsletter/campaigns', { subject: 'Soldes d’hiver', body: '<p>-20 %</p><img src="/uploads/x.jpg"><img src="https://lingerie-cms.scrov.app/media/2026/y.jpg">' });
+    const c = await call('POST', '/api/admin/newsletter/campaigns', { subject: 'Soldes d’hiver', body: '<p>-20 %</p><img src="/uploads/x.jpg"><img src="https://cms.lingeriechristine.ca/media/2026/y.jpg"><img src="https://lingerie-cms.scrov.app/media/2026/z.jpg">' });
     assert.equal(c.res.status, 201);
     const id = c.json.id;
 
     const t = await call('POST', `/api/admin/newsletter/campaigns/${id}/test`, { to: 'moi@exemple.ca' });
     assert.equal(t.res.status, 200);
     assert.equal(outbox[0]!.subject, '[TEST] Soldes d’hiver');
-    assert.match(outbox[0]!.html, /src="https:\/\/lingerie\.scrov\.app\/uploads\/x\.jpg"/);
-    assert.match(outbox[0]!.html, /src="https:\/\/lingerie\.scrov\.app\/cms\/media\/2026\/y\.jpg"/);
+    assert.match(outbox[0]!.html, /src="https:\/\/lingeriechristine\.ca\/uploads\/x\.jpg"/);
+    assert.match(outbox[0]!.html, /src="https:\/\/lingeriechristine\.ca\/cms\/media\/2026\/y\.jpg"/);
+    assert.match(outbox[0]!.html, /src="https:\/\/lingeriechristine\.ca\/cms\/media\/2026\/z\.jpg"/);
 
     const start = await call('POST', `/api/admin/newsletter/campaigns/${id}/send`);
     assert.equal(start.json.recipients, 3);
@@ -171,7 +172,7 @@ describe('newsletter: admin', () => {
     assert.deepEqual(batch.json, { sent: 2, failed: 1, remaining: 0 });
     const sent = outbox.slice(1);
     assert.deepEqual(sent.map((m) => m.to.email), ['a@exemple.ca', 'b@exemple.ca']);
-    assert.match(sent[0]!.headers!['List-Unsubscribe']!, /^<https:\/\/lingerie\.scrov\.app\/cms\/api\/newsletter\/unsubscribe\?token=/);
+    assert.match(sent[0]!.headers!['List-Unsubscribe']!, /^<https:\/\/lingeriechristine\.ca\/cms\/api\/newsletter\/unsubscribe\?token=/);
     assert.equal(sent[0]!.headers!['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
 
     const list = await call('GET', '/api/admin/newsletter/campaigns');

@@ -21,7 +21,7 @@
 	},
 
 	"vars": {
-		"PUBLIC_ORIGIN": "https://lingerie.scrov.app"
+		"PUBLIC_ORIGIN": "https://lingeriechristine.ca"
 	},
 
 	// The CMS Worker, called directly (no public hostname, so no zone security challenges): by the /cms/* proxy for
@@ -48,5 +48,10 @@
 	"triggers": { "crons": ["*/5 * * * *"] },
 
 	"workers_dev": true,
-	"routes": [{ "pattern": "lingerie.scrov.app", "custom_domain": true }]
+	// lingeriechristine.ca is the site. www and the old lingerie.scrov.app address redirect to it (worker/index.ts).
+	"routes": [
+		{ "pattern": "lingeriechristine.ca", "custom_domain": true },
+		{ "pattern": "www.lingeriechristine.ca", "custom_domain": true },
+		{ "pattern": "lingerie.scrov.app", "custom_domain": true }
+	]
 }

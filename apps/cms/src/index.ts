@@ -193,10 +193,37 @@ async function dispatch(req: Request, env: Env, url: URL): Promise<Response> {
   throw notFound('Point d’accès');
 }
 
+/** Former addresses. Only /media/… is still served there (links saved in content); the rest redirects. */
+const LEGACY_HOSTS = new Set(['lingerie-cms.scrov.app']);
+const CANONICAL_ORIGIN = 'https://cms.lingeriechristine.ca';
+
+/**
+ * Migration 0005 without waiting for someone to run it: Workers Builds deploys but doesn't apply migrations.
+ * Runs once per isolate; changes nothing unless site_url is still the old default.
+ */
+let domainMoved: Promise<unknown> | undefined;
+function moveSiteUrl(env: Env): Promise<unknown> {
+  domainMoved ??= env.DB.prepare(
+    `UPDATE settings SET value = '"https://lingeriechristine.ca"', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE key = 'site_url' AND value IN ('"https://lingerie.scrov.app"', '"https://lingerie.scrov.app/"')`,
+  )
+    .run()
+    .catch((err) => {
+      domainMoved = undefined;
+      console.error(JSON.stringify({ msg: 'site_url_update_failed', error: String(err) }));
+    });
+  return domainMoved;
+}
+
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const started = Date.now();
     const url = new URL(req.url);
+    if (LEGACY_HOSTS.has(url.hostname) && !url.pathname.startsWith('/media/')) {
+      return Response.redirect(`${CANONICAL_ORIGIN}${url.pathname}${url.search}`, 301);
+    }
+    if (ctx) ctx.waitUntil(moveSiteUrl(env));
+    else await moveSiteUrl(env);
     const requestId = req.headers.get('cf-ray') ?? crypto.randomUUID();
     let res: Response;
     try {

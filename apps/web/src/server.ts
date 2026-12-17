@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
  * Where this server reaches the CMS. In the Cloudflare Container it is http://cms.internal, which the front Worker
  * hands to the CMS service binding (worker/index.ts); elsewhere the public address.
  */
-const CMS_ORIGIN = new URL(process.env['CMS_INTERNAL_URL'] || 'https://lingerie-cms.scrov.app').origin;
+const CMS_ORIGIN = new URL(process.env['CMS_INTERNAL_URL'] || 'https://cms.lingeriechristine.ca').origin;
 const SITE_NAME = 'Lingerie & Maillots Christine';
 
 /** Read by app.config.server.ts: Angular fetches CMS content from here while rendering. */
@@ -23,7 +23,7 @@ export interface SsrContext {
 const SSR_CONTEXT: SsrContext = { cmsOrigin: CMS_ORIGIN, cmsBase: `${CMS_ORIGIN}/cms` };
 
 /** Canonical public address. Requests for any other host are rendered as if made to this one. */
-const PUBLIC_ORIGIN = new URL(process.env['PUBLIC_ORIGIN'] || 'https://lingerie.scrov.app');
+const PUBLIC_ORIGIN = new URL(process.env['PUBLIC_ORIGIN'] || 'https://lingeriechristine.ca');
 const ALLOWED_HOSTS = new Set(['localhost', '127.0.0.1', PUBLIC_ORIGIN.hostname]);
 
 const angularApp = new AngularAppEngine({ allowedHosts: [...ALLOWED_HOSTS] });

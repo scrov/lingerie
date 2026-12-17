@@ -1,12 +1,12 @@
 # Builds and tests both apps on every push and pull request (type checks, unit tests, container smoke test).
 #
 # Optional deploy job, for when Cloudflare Workers Builds is NOT deploying these Workers (see README.md › Deploy):
-#   apps/cms  → Worker "lingerie-cms" (D1 migrations first)            https://lingerie-cms.scrov.app
-#   apps/web  → Worker "lingerie" + the Angular SSR server as a Container  https://lingerie.scrov.app
+#   apps/cms  → Worker "lingerie-cms" (D1 migrations first)            https://cms.lingeriechristine.ca
+#   apps/web  → Worker "lingerie" + the Angular SSR server as a Container  https://lingeriechristine.ca
 # It runs on pushes to prod, or manually (Actions → Run workflow), and only when these repository
 # secrets exist (Settings → Secrets and variables → Actions); without them it is skipped:
 #   CLOUDFLARE_API_TOKEN   Account: Workers Scripts Edit, Containers Edit, D1 Edit, Workers R2 Storage Edit,
-#                          Account Settings Read; Zone (scrov.app): Workers Routes Edit.
+#                          Account Settings Read; Zone (lingeriechristine.ca and scrov.app): Workers Routes Edit.
 #   CLOUDFLARE_ACCOUNT_ID
 #   CMS_ADMIN_TOKEN        optional. When set, every deploy writes it to the CMS as ADMIN_TOKEN (the admin password).
 
@@ -127,7 +127,7 @@ jobs:
             echo "::error::GET / was not server-rendered"; fail=1
           fi
           # What the front Worker sends: Host "container" plus the public host in X-Forwarded-Host.
-          if curl -s -H 'Host: container' -H 'X-Forwarded-Host: lingerie.scrov.app' -H 'X-Forwarded-Proto: https' \
+          if curl -s -H 'Host: container' -H 'X-Forwarded-Host: lingeriechristine.ca' -H 'X-Forwarded-Proto: https' \
               http://localhost:8080/ | grep -q 'ng-server-context="ssr"'; then
             echo "ok   GET / through the Worker's headers is server-rendered"
           else
@@ -146,11 +146,11 @@ jobs:
           expect "the CMS admin API is not proxied" "$(status http://localhost:8080/cms/api/admin/settings)" "404"
           expect "old URL redirects" "$(status http://localhost:8080/blog.html)" "301"
           expect "redirect uses the forwarded host" \
-            "$(location -H 'X-Forwarded-Host: lingerie.scrov.app' -H 'X-Forwarded-Proto: https' http://localhost:8080/index.html)" \
-            "https://lingerie.scrov.app/"
+            "$(location -H 'X-Forwarded-Host: lingeriechristine.ca' -H 'X-Forwarded-Proto: https' http://localhost:8080/index.html)" \
+            "https://lingeriechristine.ca/"
           expect "unknown hosts fall back to the public origin" \
             "$(location -H 'Host: attacker.example' http://localhost:8080/blog.html)" \
-            "https://lingerie.scrov.app/blog"
+            "https://lingeriechristine.ca/blog"
           exit $fail
 
       - name: Screenshots
@@ -283,15 +283,15 @@ jobs:
               sleep 15
             done
           }
-          wait_for https://lingerie-cms.scrov.app/api/settings '{'
-          wait_for https://lingerie.scrov.app/healthz 'ok'
-          wait_for https://lingerie.scrov.app/ 'ng-server-context="ssr"'
+          wait_for https://cms.lingeriechristine.ca/api/settings '{'
+          wait_for https://lingeriechristine.ca/healthz 'ok'
+          wait_for https://lingeriechristine.ca/ 'ng-server-context="ssr"'
 
       - name: Summary
         if: success()
         run: |
           {
             echo "### Deployed ${GITHUB_SHA::7}"
-            echo "- Storefront: https://lingerie.scrov.app"
-            echo "- CMS admin: https://lingerie-cms.scrov.app/admin/"
+            echo "- Storefront: https://lingeriechristine.ca"
+            echo "- CMS admin: https://cms.lingeriechristine.ca/admin/"
           } >> "$GITHUB_STEP_SUMMARY"
