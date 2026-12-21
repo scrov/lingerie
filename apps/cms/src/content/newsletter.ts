@@ -1,10 +1,13 @@
-// Infolettre (newsletter): public subscribe / confirm / unsubscribe, subscriber CRUD, campaigns sent over SMTP.
+// Infolettre (newsletter): public subscribe / confirm / unsubscribe, subscriber CRUD, campaigns (sent now or at a
+// scheduled time by the cron trigger), through Cloudflare Email Service or SMTP (../mail/transport.ts).
 import type { Env } from '../env';
 import { HttpError, badRequest, json, mapDbError, notFound } from '../http';
 import { NOW_SQL } from '../db';
 import { has, idParam, oneOf, onlyKeys, str } from '../validate';
 import { getSettings } from './settings';
-import { smtpConnect, type SmtpConnection, type SmtpSecurity } from '../newsletter/smtp';
+import { escapeHtml, htmlToText, mailMode, openMailer, senderAddress } from '../mail/transport';
+
+export { escapeHtml, transport } from '../mail/transport';
 
 export const STATUSES = ['pending', 'subscribed', 'unsubscribed', 'bounced'] as const;
 const EMAIL_RE = /^[^\s@<>()[\]\\,;:"]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
@@ -12,6 +15,8 @@ const EMAIL_RE = /^[^\s@<>()[\]\\,;:"]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])
 const BATCH_SIZE = 25;
 /** A pending address gets at most one confirmation email per this many minutes. */
 const RESEND_MINUTES = 10;
+/** A batch holds the campaign's send lock this long at most, so a crashed sender can't block it for good. */
+const LOCK_SECONDS = 120;
 
 // ---------- schema ----------
 
@@ -45,6 +50,12 @@ const SCHEMA = [
     sent_at TEXT,
     PRIMARY KEY (campaign_id, subscriber_id))`,
   `CREATE INDEX IF NOT EXISTS newsletter_deliveries_queue ON newsletter_deliveries (campaign_id, status)`,
+  // Scheduling and the send lock live beside the campaign (one row per campaign, created when needed).
+  `CREATE TABLE IF NOT EXISTS newsletter_campaign_jobs (
+    campaign_id INTEGER PRIMARY KEY REFERENCES newsletter_campaigns (id) ON DELETE CASCADE,
+    scheduled_at TEXT,
+    lock_until TEXT)`,
+  `CREATE INDEX IF NOT EXISTS newsletter_campaign_jobs_due ON newsletter_campaign_jobs (scheduled_at)`,
 ];
 
 let schemaReady: Promise<void> | undefined;
@@ -69,7 +80,7 @@ interface Subscriber {
   token: string;
 }
 
-interface Brand {
+export interface Brand {
   /** Origin of this CMS request: media library URLs start with it. */
   cmsOrigin: string;
   siteName: string;
@@ -91,11 +102,7 @@ function email(body: Record<string, unknown>, key = 'email'): string {
 
 const optionalName = (body: Record<string, unknown>) => (has(body, 'name') && body['name'] !== null ? str(body, 'name', { max: 200 }) : '');
 
-export function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-}
-
-async function brand(env: Env, origin: string): Promise<Brand> {
+export async function brand(env: Env, origin: string): Promise<Brand> {
   const s = await getSettings(env.DB);
   const text = (k: string) => (typeof s[k] === 'string' ? (s[k] as string).trim() : '');
   return {
@@ -103,7 +110,7 @@ async function brand(env: Env, origin: string): Promise<Brand> {
     siteName: text('site_name') || 'Lingerie & Maillots Christine',
     siteUrl: (text('site_url') || origin).replace(/\/+$/, ''),
     address: text('address'),
-    from: env.NEWSLETTER_FROM || 'infolettre@lingeriechristine.ca',
+    from: senderAddress(env),
   };
 }
 
@@ -111,60 +118,17 @@ async function brand(env: Env, origin: string): Promise<Brand> {
 const confirmUrl = (b: Brand, token: string) => `${b.siteUrl}/cms/api/newsletter/confirm?token=${encodeURIComponent(token)}`;
 const unsubscribeUrl = (b: Brand, token: string) => `${b.siteUrl}/cms/api/newsletter/unsubscribe?token=${encodeURIComponent(token)}`;
 
-/** Indirection so tests can capture mail instead of opening a socket. */
-export const transport = { connect: smtpConnect };
-
-export function smtpConfigured(env: Env): boolean {
-  return Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
-}
-
-async function openSmtp(env: Env, b: Brand): Promise<SmtpConnection> {
-  if (!smtpConfigured(env)) {
-    throw new HttpError(503, 'smtp_not_configured', 'L’envoi de courriels n’est pas configuré (secrets SMTP_HOST, SMTP_USER, SMTP_PASS)');
-  }
-  const port = Number(env.SMTP_PORT || 587);
-  const security = (['tls', 'starttls', 'none'].includes(env.SMTP_SECURITY ?? '') ? env.SMTP_SECURITY : port === 465 ? 'tls' : 'starttls') as SmtpSecurity;
-  try {
-    return await transport.connect({
-      host: env.SMTP_HOST!,
-      port,
-      security,
-      user: env.SMTP_USER!,
-      pass: env.SMTP_PASS!,
-      clientName: b.from.split('@')[1] || 'localhost',
-    });
-  } catch (err) {
-    throw new HttpError(502, 'smtp_failed', `Connexion au serveur d’envoi impossible : ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
 /**
  * In an email, relative links and images (/uploads/…) point to the public site, and media library images
  * (https://<cms>/media/…) go through the storefront's /cms proxy: the CMS hostname may challenge mail clients.
  */
-function absolutize(html: string, b: Brand): string {
+export function absolutize(html: string, b: Brand): string {
   let out = html.replace(/(src|href)="\/(?!\/)/g, `$1="${b.siteUrl}/`);
   // Media links saved with the CMS's own address (current or former) become links through the public site.
   for (const origin of new Set([b.cmsOrigin, 'https://lingerie-cms.scrov.app'])) {
     if (origin && origin !== b.siteUrl) out = out.split(`"${origin}/media/`).join(`"${b.siteUrl}/cms/media/`);
   }
   return out;
-}
-
-function htmlToText(html: string): string {
-  return html
-    .replace(/<(br|\/p|\/h[1-6]|\/li|\/div)\s*\/?>/gi, '\n')
-    .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/gi, '$2 ($1)')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&rsquo;/g, '’')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
 
 /** Brand header and the footer the law requires (sender, postal address, unsubscribe link). */
@@ -234,7 +198,7 @@ export async function subscribe(env: Env, body: Record<string, unknown>, origin:
   if (existing?.status === 'pending' && existing.recent) {
     return json({ ok: true, message: 'Un courriel de confirmation vous a déjà été envoyé. Vérifiez votre boîte de réception (et les indésirables).' });
   }
-  if (!smtpConfigured(env)) throw new HttpError(503, 'smtp_not_configured', 'L’infolettre n’est pas encore ouverte aux inscriptions. Réessayez bientôt.');
+  if (!mailMode(env)) throw new HttpError(503, 'mail_not_configured', 'L’infolettre n’est pas encore ouverte aux inscriptions. Réessayez bientôt.');
 
   const sub = existing
     ? await env.DB.prepare(
@@ -251,7 +215,7 @@ export async function subscribe(env: Env, body: Record<string, unknown>, origin:
         .first<Subscriber>();
 
   const b = await brand(env, origin);
-  const smtp = await openSmtp(env, b);
+  const mailer = await openMailer(env);
   try {
     const link = confirmUrl(b, sub!.token);
     const mail = renderEmail(
@@ -262,7 +226,7 @@ export async function subscribe(env: Env, body: Record<string, unknown>, origin:
 <p style="font-size:13px;color:#6d6a73">Vous n’avez rien demandé&nbsp;? Ignorez simplement ce courriel&nbsp;: vous ne serez pas inscrite.</p>`,
       unsubscribeUrl(b, sub!.token),
     );
-    await smtp.send({
+    await mailer.send({
       from: { email: b.from, name: b.siteName },
       to: { email: sub!.email, name: sub!.name || undefined },
       subject: `Confirmez votre inscription à l’infolettre`,
@@ -272,7 +236,7 @@ export async function subscribe(env: Env, body: Record<string, unknown>, origin:
     console.error(JSON.stringify({ msg: 'newsletter_confirmation_failed', error: String(err) }));
     throw new HttpError(502, 'send_failed', 'Le courriel de confirmation n’a pas pu être envoyé. Réessayez dans quelques minutes.');
   } finally {
-    await smtp.close();
+    await mailer.close();
   }
   return json({ ok: true, message: 'Merci ! Vérifiez votre boîte de réception pour confirmer votre inscription.' });
 }
@@ -305,18 +269,17 @@ export async function unsubscribe(env: Env, req: Request, url: URL): Promise<Res
   return htmlPage(b, 'Désabonnement effectué', 'C’est fait : vous ne recevrez plus notre infolettre.');
 }
 
-/** Mail to infolettre@: "unsubscribe" / "désabonner" in the subject unsubscribes the sender; the rest is forwarded. */
-export async function inboundEmail(message: ForwardableEmailMessage, env: Env): Promise<void> {
+/** Mail to infolettre@ whose subject asks to unsubscribe ("unsubscribe", "désabonner"…) unsubscribes its sender. */
+export const UNSUBSCRIBE_SUBJECT = /unsubscribe|d[ée]sabonn|d[ée]sinscri/i;
+
+export async function unsubscribeAddress(env: Env, address: string): Promise<boolean> {
   await ensureSchema(env.DB);
-  const subject = (message.headers.get('subject') ?? '').toLowerCase();
-  if (/unsubscribe|d[ée]sabonn|d[ée]sinscri/.test(subject)) {
-    await env.DB.prepare(`UPDATE newsletter_subscribers SET status = 'unsubscribed', updated_at = ${NOW_SQL} WHERE email = ?`)
-      .bind(message.from.toLowerCase())
-      .run();
-    return;
-  }
-  if (env.NEWSLETTER_FORWARD_TO) await message.forward(env.NEWSLETTER_FORWARD_TO);
-  else message.setReject('Cette adresse n’est pas surveillée.');
+  const r = await env.DB.prepare(
+    `UPDATE newsletter_subscribers SET status = 'unsubscribed', updated_at = ${NOW_SQL} WHERE email = ? AND status <> 'unsubscribed'`,
+  )
+    .bind(address.toLowerCase())
+    .run();
+  return Boolean(r.meta.changes);
 }
 
 // ---------- admin: subscribers ----------
@@ -324,9 +287,11 @@ export async function inboundEmail(message: ForwardableEmailMessage, env: Env): 
 export async function status(env: Env): Promise<Record<string, unknown>> {
   await ensureSchema(env.DB);
   const { results } = await env.DB.prepare('SELECT status, COUNT(*) AS n FROM newsletter_subscribers GROUP BY status').all<{ status: string; n: number }>();
+  const mode = mailMode(env);
   return {
-    smtp_configured: smtpConfigured(env),
-    from: env.NEWSLETTER_FROM || 'infolettre@lingeriechristine.ca',
+    sending_configured: Boolean(mode),
+    mail_mode: mode,
+    from: senderAddress(env),
     counts: Object.fromEntries(STATUSES.map((s) => [s, results.find((r) => r.status === s)?.n ?? 0])),
   };
 }
@@ -446,18 +411,23 @@ export async function importSubscribers(env: Env, body: Record<string, unknown>)
 export async function listCampaigns(env: Env): Promise<unknown[]> {
   await ensureSchema(env.DB);
   const { results } = await env.DB.prepare(
-    `SELECT c.id, c.subject, c.status, c.created_at, c.updated_at, c.sent_at,
+    `SELECT c.id, c.subject, c.status, c.created_at, c.updated_at, c.sent_at, j.scheduled_at,
        (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.campaign_id = c.id) AS total,
        (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.campaign_id = c.id AND d.status = 'sent') AS sent,
        (SELECT COUNT(*) FROM newsletter_deliveries d WHERE d.campaign_id = c.id AND d.status = 'failed') AS failed
-     FROM newsletter_campaigns c ORDER BY c.created_at DESC, c.id DESC LIMIT 200`,
+     FROM newsletter_campaigns c LEFT JOIN newsletter_campaign_jobs j ON j.campaign_id = c.id
+     ORDER BY c.created_at DESC, c.id DESC LIMIT 200`,
   ).all();
   return results;
 }
 
 export async function getCampaign(env: Env, rawId: string | undefined): Promise<Record<string, unknown>> {
   await ensureSchema(env.DB);
-  const row = await env.DB.prepare('SELECT * FROM newsletter_campaigns WHERE id = ?').bind(idParam(rawId)).first();
+  const row = await env.DB.prepare(
+    `SELECT c.*, j.scheduled_at FROM newsletter_campaigns c LEFT JOIN newsletter_campaign_jobs j ON j.campaign_id = c.id WHERE c.id = ?`,
+  )
+    .bind(idParam(rawId))
+    .first();
   if (!row) throw notFound('Campagne');
   return row;
 }
@@ -483,7 +453,7 @@ export async function updateCampaign(env: Env, rawId: string | undefined, body: 
   )
     .bind(f.subject, f.body, id)
     .first();
-  if (row) return row;
+  if (row) return getCampaign(env, rawId);
   await getCampaign(env, rawId);
   throw new HttpError(409, 'already_sent', 'Une campagne envoyée ne peut plus être modifiée');
 }
@@ -499,9 +469,9 @@ export async function testCampaign(env: Env, rawId: string | undefined, body: Re
   onlyKeys(body, ['to']);
   const to = email(body, 'to');
   const b = await brand(env, origin);
-  const smtp = await openSmtp(env, b);
+  const mailer = await openMailer(env);
   try {
-    await smtp.send({
+    await mailer.send({
       from: { email: b.from, name: b.siteName },
       to: { email: to },
       subject: `[TEST] ${c['subject']}`,
@@ -511,16 +481,46 @@ export async function testCampaign(env: Env, rawId: string | undefined, body: Re
     if (err instanceof HttpError) throw err;
     throw new HttpError(502, 'send_failed', `Envoi refusé : ${err instanceof Error ? err.message : String(err)}`);
   } finally {
-    await smtp.close();
+    await mailer.close();
   }
   return { ok: true };
 }
 
-/** Queues every confirmed subscriber; the admin then calls sendBatch until nothing remains. */
+/**
+ * Sends at a given time: the cron trigger starts the campaign once `at` has passed (see runScheduled).
+ * The campaign stays a draft, editable, until then. `at: null` cancels.
+ */
+export async function scheduleCampaign(env: Env, rawId: string | undefined, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  await ensureSchema(env.DB);
+  const c = await getCampaign(env, rawId);
+  onlyKeys(body, ['at']);
+  if (c['status'] !== 'draft') throw new HttpError(409, 'already_sent', 'Cette campagne est déjà envoyée ou en cours d’envoi');
+  const at = body['at'] === null ? null : futureDate(body, 'at');
+  if (at && !mailMode(env)) await openMailer(env);
+  await env.DB.prepare(
+    `INSERT INTO newsletter_campaign_jobs (campaign_id, scheduled_at) VALUES (?, ?)
+     ON CONFLICT (campaign_id) DO UPDATE SET scheduled_at = excluded.scheduled_at`,
+  )
+    .bind(c['id'], at)
+    .run();
+  return getCampaign(env, rawId);
+}
+
+/** A date in the future (ISO 8601 with a time zone), at most a year ahead. Returned as UTC ISO. */
+export function futureDate(body: Record<string, unknown>, key: string): string {
+  const raw = str(body, key, { min: 10, max: 40 });
+  const t = Date.parse(raw);
+  if (!/[zZ]|[+-]\d\d:?\d\d$/.test(raw) || Number.isNaN(t)) throw badRequest(`${key} : date invalide`, { field: key });
+  if (t < Date.now() - 60_000) throw badRequest(`${key} : la date est passée`, { field: key });
+  if (t > Date.now() + 366 * 86_400_000) throw badRequest(`${key} : au plus un an à l’avance`, { field: key });
+  return new Date(t).toISOString();
+}
+
+/** Queues every confirmed subscriber; the admin page (or the cron trigger) then sends batches until nothing remains. */
 export async function startCampaign(env: Env, rawId: string | undefined): Promise<Record<string, unknown>> {
   await ensureSchema(env.DB);
   const id = idParam(rawId);
-  if (!smtpConfigured(env)) await openSmtp(env, await brand(env, ''));
+  if (!mailMode(env)) await openMailer(env);
   const c = await env.DB.prepare(`UPDATE newsletter_campaigns SET status = 'sending', updated_at = ${NOW_SQL} WHERE id = ? AND status = 'draft' RETURNING id`)
     .bind(id)
     .first();
@@ -528,19 +528,45 @@ export async function startCampaign(env: Env, rawId: string | undefined): Promis
     await getCampaign(env, rawId);
     throw new HttpError(409, 'already_sent', 'Cette campagne est déjà envoyée ou en cours d’envoi');
   }
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO newsletter_deliveries (campaign_id, subscriber_id) SELECT ?, id FROM newsletter_subscribers WHERE status = 'subscribed'`,
-  )
-    .bind(id)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO newsletter_deliveries (campaign_id, subscriber_id) SELECT ?, id FROM newsletter_subscribers WHERE status = 'subscribed'`,
+    ).bind(id),
+    env.DB.prepare('UPDATE newsletter_campaign_jobs SET scheduled_at = NULL WHERE campaign_id = ?').bind(id),
+  ]);
   const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM newsletter_deliveries WHERE campaign_id = ?').bind(id).first<{ n: number }>();
   return { ok: true, recipients: n?.n ?? 0 };
 }
 
-export async function sendBatch(env: Env, rawId: string | undefined, origin: string): Promise<Record<string, number>> {
+/**
+ * Sends the next BATCH_SIZE queued messages. Only one sender works on a campaign at a time (the admin page and the
+ * cron trigger may both try): the other gets `busy: true` and simply tries again later.
+ */
+export async function sendBatch(env: Env, rawId: string | undefined, origin: string): Promise<Record<string, number | boolean>> {
   const c = await getCampaign(env, rawId);
   const id = c['id'] as number;
-  if (c['status'] !== 'sending') return { sent: 0, failed: 0, remaining: 0 };
+  if (c['status'] !== 'sending') return { sent: 0, failed: 0, remaining: 0, busy: false };
+  const lock = await env.DB.prepare(
+    `INSERT INTO newsletter_campaign_jobs (campaign_id, lock_until) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+${LOCK_SECONDS} seconds'))
+     ON CONFLICT (campaign_id) DO UPDATE SET lock_until = excluded.lock_until
+     WHERE newsletter_campaign_jobs.lock_until IS NULL OR newsletter_campaign_jobs.lock_until < ${NOW_SQL}
+     RETURNING campaign_id`,
+  )
+    .bind(id)
+    .first();
+  if (!lock) {
+    const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM newsletter_deliveries WHERE campaign_id = ? AND status = 'queued'`).bind(id).first<{ n: number }>();
+    return { sent: 0, failed: 0, remaining: left?.n ?? 0, busy: true };
+  }
+  try {
+    return { ...(await sendLockedBatch(env, c, origin)), busy: false };
+  } finally {
+    await env.DB.prepare('UPDATE newsletter_campaign_jobs SET lock_until = NULL WHERE campaign_id = ?').bind(id).run();
+  }
+}
+
+async function sendLockedBatch(env: Env, c: Record<string, unknown>, origin: string): Promise<Record<string, number>> {
+  const id = c['id'] as number;
 
   // People who unsubscribed after the campaign started are skipped.
   await env.DB.prepare(
@@ -560,12 +586,12 @@ export async function sendBatch(env: Env, rawId: string | undefined, origin: str
   let failed = 0;
   if (batch.length) {
     const b = await brand(env, origin);
-    const smtp = await openSmtp(env, b);
+    const mailer = await openMailer(env);
     try {
       for (const s of batch) {
         const unsub = unsubscribeUrl(b, s.token);
         try {
-          await smtp.send({
+          await mailer.send({
             from: { email: b.from, name: b.siteName },
             to: { email: s.email, name: s.name || undefined },
             subject: String(c['subject']),
@@ -587,7 +613,7 @@ export async function sendBatch(env: Env, rawId: string | undefined, origin: str
         }
       }
     } finally {
-      await smtp.close();
+      await mailer.close();
     }
   }
   const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM newsletter_deliveries WHERE campaign_id = ? AND status = 'queued'`).bind(id).first<{ n: number }>();
@@ -596,4 +622,39 @@ export async function sendBatch(env: Env, rawId: string | undefined, origin: str
     await env.DB.prepare(`UPDATE newsletter_campaigns SET status = 'sent', sent_at = ${NOW_SQL}, updated_at = ${NOW_SQL} WHERE id = ?`).bind(id).run();
   }
   return { sent, failed, remaining };
+}
+
+// ---------- cron trigger ----------
+
+/**
+ * Every minute: starts campaigns whose time has come, then sends batches of every campaign being sent until `deadline`
+ * (a campaign started from the admin keeps going if the page is closed).
+ */
+export async function runScheduledCampaigns(env: Env, origin: string, deadline: number): Promise<void> {
+  await ensureSchema(env.DB);
+  const { results: due } = await env.DB.prepare(
+    `SELECT c.id FROM newsletter_campaigns c JOIN newsletter_campaign_jobs j ON j.campaign_id = c.id
+     WHERE c.status = 'draft' AND j.scheduled_at IS NOT NULL AND j.scheduled_at <= ${NOW_SQL} ORDER BY j.scheduled_at LIMIT 5`,
+  ).all<{ id: number }>();
+  for (const { id } of due) {
+    try {
+      const r = await startCampaign(env, String(id));
+      console.log(JSON.stringify({ msg: 'campaign_started', campaign_id: id, recipients: r['recipients'] }));
+    } catch (err) {
+      console.error(JSON.stringify({ msg: 'campaign_start_failed', campaign_id: id, error: String(err) }));
+    }
+  }
+  const { results: sending } = await env.DB.prepare(`SELECT id FROM newsletter_campaigns WHERE status = 'sending' ORDER BY id`).all<{ id: number }>();
+  for (const { id } of sending) {
+    while (Date.now() < deadline) {
+      let r: Record<string, number | boolean>;
+      try {
+        r = await sendBatch(env, String(id), origin);
+      } catch (err) {
+        console.error(JSON.stringify({ msg: 'campaign_batch_failed', campaign_id: id, error: String(err) }));
+        break;
+      }
+      if (r['busy'] || !r['remaining'] || (!r['sent'] && !r['failed'])) break;
+    }
+  }
 }

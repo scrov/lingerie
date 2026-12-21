@@ -106,7 +106,7 @@ describe('newsletter: public sign-up', () => {
     const r = await call('POST', '/api/newsletter/subscribe', { email: 'c@exemple.ca', consent: true });
     assert.equal(r.res.status, 503);
     assert.equal((await call('GET', '/api/admin/newsletter/status')).json.counts.pending, 0);
-    assert.equal((await call('GET', '/api/admin/newsletter/status')).json.smtp_configured, false);
+    assert.equal((await call('GET', '/api/admin/newsletter/status')).json.sending_configured, false);
   });
 
   test('unsubscribe: GET asks, POST (one-click) unsubscribes', async () => {
@@ -169,7 +169,7 @@ describe('newsletter: admin', () => {
     const start = await call('POST', `/api/admin/newsletter/campaigns/${id}/send`);
     assert.equal(start.json.recipients, 3);
     const batch = await call('POST', `/api/admin/newsletter/campaigns/${id}/batch`);
-    assert.deepEqual(batch.json, { sent: 2, failed: 1, remaining: 0 });
+    assert.deepEqual(batch.json, { sent: 2, failed: 1, remaining: 0, busy: false });
     const sent = outbox.slice(1);
     assert.deepEqual(sent.map((m) => m.to.email), ['a@exemple.ca', 'b@exemple.ca']);
     assert.match(sent[0]!.headers!['List-Unsubscribe']!, /^<https:\/\/lingeriechristine\.ca\/cms\/api\/newsletter\/unsubscribe\?token=/);
@@ -179,20 +179,6 @@ describe('newsletter: admin', () => {
     assert.deepEqual([list.json.data[0].status, list.json.data[0].sent, list.json.data[0].failed], ['sent', 2, 1]);
     assert.equal((await call('PUT', `/api/admin/newsletter/campaigns/${id}`, { subject: 'x', body: '' })).res.status, 409);
     assert.equal((await call('POST', `/api/admin/newsletter/campaigns/${id}/send`)).res.status, 409);
-  });
-});
-
-describe('newsletter: inbound email', () => {
-  test('unsubscribe requests by email, everything else forwarded', async () => {
-    env = makeEnv(MIGRATIONS, { ...SMTP, NEWSLETTER_FORWARD_TO: 'boutique@exemple.ca' }).env;
-    await call('POST', '/api/admin/newsletter/subscribers', { email: 'e@exemple.ca' });
-    const forwarded: string[] = [];
-    const msg = (from: string, subject: string) =>
-      ({ from, to: 'infolettre@lingeriechristine.ca', headers: new Headers({ subject }), forward: async (to: string) => forwarded.push(to), setReject() {} }) as any;
-    await worker.email(msg('E@exemple.ca', 'Me désabonner SVP'), env);
-    assert.equal((await call('GET', '/api/admin/newsletter/status')).json.counts.unsubscribed, 1);
-    await worker.email(msg('x@exemple.ca', 'Question sur une commande'), env);
-    assert.deepEqual(forwarded, ['boutique@exemple.ca']);
   });
 });
 

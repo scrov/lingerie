@@ -120,42 +120,53 @@ A hostname attached to another Worker (such as the old `lc` site) moves to this 
 `cms.lingeriechristine.ca/admin*` and `cms.lingeriechristine.ca/api/admin*`. The public API (`/api/…`) and `/media/…`
 must stay open for the storefront.
 
-## Newsletter (infolettre@lingeriechristine.ca)
+## Newsletter and mailbox (infolettre@lingeriechristine.ca)
 
-The storefront footer has a signup form (double opt-in). The `lingerie-cms` Worker stores subscribers in D1 and sends
-mail through an SMTP server over Cloudflare TCP sockets. The admin manages everything under **Infolettre**
-(`/admin/#/infolettre`): subscribers (add, edit, delete, CSV import/export) and campaigns (write, test send, send in
-batches of 25 with a progress bar; a send that is cut off can be resumed).
+`infolettre@lingeriechristine.ca` is a real address handled entirely by the `lingerie-cms` Worker: it **sends** through
+Cloudflare Email Service (binding `EMAIL`) and **receives** through Email Routing (the Worker's `email()` handler).
+Everything is managed in the admin under **Infolettre**, between Médias and Réglages:
 
-The tables are created automatically on the first request (migration `0004_newsletter.sql` contains the same thing).
-Email links point to the CMS setting `site_url` (Paramètres › Adresse du site public), which is now `https://lingeriechristine.ca`.
+- **Abonnées**: subscribers from the footer form (double opt-in), add, edit, delete, CSV import/export.
+- **Campagnes**: write, send a test, send now (batches of 25 with a progress bar) or **schedule** a date and time.
+  The campaign stays editable until then.
+- **Courriels**: the address's mailbox. Messages received are grouped in conversations, with attachments (images in a
+  message are shown, other files downloaded). Remote images stay blocked until you choose to show them, and nothing
+  in a message can run code. You can reply, or write a new message, now or **at a scheduled time**; the shop's
+  signature and the quoted message are added. Conversations can be archived, starred, marked unread, moved to the
+  trash and deleted.
 
-**1. SMTP secrets** on the `lingerie-cms` Worker: Settings → Variables and Secrets. Add them as type **Secret**:
-`wrangler deploy` erases plain-text variables added in the dashboard.
+A **cron trigger runs every minute** (`apps/cms/wrangler.jsonc`). It sends scheduled messages, starts scheduled
+campaigns and carries on any campaign being sent, so closing the admin page doesn't stop a send. Only one sender
+works on a campaign at a time.
 
-| Name | Example | |
-| --- | --- | --- |
-| `SMTP_HOST` | `smtp.fournisseur.com` | required |
-| `SMTP_PORT` | `587` (STARTTLS) or `465` (TLS) | default `587` |
-| `SMTP_USER` / `SMTP_PASS` | the mailbox or the provider's SMTP key | required |
-| `SMTP_SECURITY` | `starttls`, `tls` or `none` | optional, deduced from the port |
-| `NEWSLETTER_FORWARD_TO` | the shop's address | optional, see 3 |
+Tables are created on first use (migrations `0004_newsletter.sql` and `0006_mailbox.sql` hold the same statements).
+Received mail (the original `.eml` and attachments) is stored in the R2 bucket under `_mail/…`, which the public
+`/media/` route never serves. Admin links to those files are signed and expire after 4 hours.
 
-Cloudflare blocks outbound port 25: use 587 or 465. The sender is `NEWSLETTER_FROM` in `apps/cms/wrangler.jsonc`
-(`infolettre@lingeriechristine.ca`); the SMTP account must be allowed to send as that address. Until the secrets
-are in place, the form shows "service unavailable" and nothing is stored.
+### Setup in Cloudflare (once)
 
-**2. DNS of `lingeriechristine.ca`**: add the provider's SPF and DKIM records and a DMARC record
-(`_dmarc` TXT `v=DMARC1; p=none; rua=mailto:…`), otherwise the mail goes to spam.
+1. **Email Sending**: Compute & AI → Email Service → Email Sending → *Onboard Domain* → `lingeriechristine.ca` →
+   *Add records and onboard*. This adds the SPF and DKIM records. Sending to any address needs the Workers Paid plan
+   (already required by the storefront's container). Add a DMARC record if the domain has none:
+   `_dmarc` TXT `v=DMARC1; p=none; rua=mailto:infolettre@lingeriechristine.ca`.
+2. **Email Routing**: Email Service → Email Routing → enable it for `lingeriechristine.ca`. **Check the MX records
+   first**: enabling routing replaces them. If other addresses of the domain use another mail provider, don't
+   enable it; ask the provider to forward `infolettre@` instead, or move those addresses to routing rules. Then add
+   a routing rule: `infolettre@lingeriechristine.ca` → *Send to a Worker* → `lingerie-cms`.
+3. Optional: `NEWSLETTER_FORWARD_TO` (Worker variable, type Secret): also forward a copy of every message received
+   to this address (it must be a verified destination address in Email Routing).
 
-**3. Replies and unsubscribes by email** (optional, needs `lingeriechristine.ca` on Cloudflare): Email → Email
-Routing → Routing rules → `infolettre@lingeriechristine.ca` → action *Send to a Worker* → `lingerie-cms`. A message
-whose subject contains "unsubscribe" or "désabonner" unsubscribes its sender; the others are forwarded to
-`NEWSLETTER_FORWARD_TO` (a verified destination address in Email Routing), or refused if it is not set.
+Until sending is set up, the signup form answers "not open yet" and stores nothing. The admin shows a notice.
+A message whose subject contains "unsubscribe" or "désabonner" also unsubscribes its sender (it stays in the mailbox).
 
-Each email carries the sender's name and postal address (CMS settings `site_name` and `address`), a one-click
-unsubscribe link and the `List-Unsubscribe` headers (CASL, Gmail/Yahoo). Links in the email point to the
-`site_url` setting; the storefront forwards `/cms/api/newsletter/{subscribe,unsubscribe}` (POST) to the CMS.
+**SMTP instead** (optional): when the secrets `SMTP_HOST`, `SMTP_USER` and `SMTP_PASS` exist (plus `SMTP_PORT`
+587 or 465, and `SMTP_SECURITY` if needed), mail goes out through that server instead of Email Service. Port 25 is
+blocked by Cloudflare. Add secrets as type **Secret**: `wrangler deploy` erases plain-text dashboard variables.
+
+Each campaign email carries the sender's name and postal address (CMS settings `site_name` and `address`), a one-click
+unsubscribe link and the `List-Unsubscribe` headers (CASL, Gmail/Yahoo). Links in emails point to the `site_url`
+setting (`https://lingeriechristine.ca`); the storefront forwards `/cms/api/newsletter/{subscribe,unsubscribe}` to
+the CMS.
 
 ## Develop
 

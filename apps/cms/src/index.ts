@@ -2,6 +2,7 @@ import { requireAdmin } from './auth';
 import type { Env } from './env';
 import { HttpError, PUBLIC_CACHE, errorResponse, json, notFound, preflight, readJsonObject, withCors } from './http';
 import { SLUG_RE } from './validate';
+import * as inbox from './content/inbox';
 import * as media from './content/media';
 import * as newsletter from './content/newsletter';
 import * as pages from './content/pages';
@@ -130,6 +131,34 @@ route('POST', '/api/admin/newsletter/campaigns/:id/test', async (req, env, p, ur
 );
 route('POST', '/api/admin/newsletter/campaigns/:id/send', async (_req, env, p) => json(await newsletter.startCampaign(env, p.id)));
 route('POST', '/api/admin/newsletter/campaigns/:id/batch', async (_req, env, p, url) => json(await newsletter.sendBatch(env, p.id, url.origin)));
+route('PUT', '/api/admin/newsletter/campaigns/:id/schedule', async (req, env, p) =>
+  json(await newsletter.scheduleCampaign(env, p.id, await readJsonObject(req))),
+);
+
+// Mailbox of the newsletter address (infolettre@): conversations, replies, scheduled messages.
+route('GET', '/api/admin/inbox', async (_req, env, _p, url) => json(await inbox.listThreads(env, url)));
+route('GET', '/api/admin/inbox/counts', async (_req, env) => json(await inbox.counts(env)));
+route('POST', '/api/admin/inbox/compose', async (req, env, _p, url) =>
+  json(await inbox.composeMessage(env, await readJsonObject(req), url.origin), { status: 201 }),
+);
+route('POST', '/api/admin/inbox/empty-trash', async (_req, env) => json(await inbox.emptyTrash(env)));
+route('GET', '/api/admin/inbox/threads/:id', async (_req, env, p, url) => json(await inbox.getThread(env, p.id, url.origin)));
+route('PUT', '/api/admin/inbox/threads/:id', async (req, env, p) => json(await inbox.updateThread(env, p.id, await readJsonObject(req))));
+route('DELETE', '/api/admin/inbox/threads/:id', async (_req, env, p) => {
+  await inbox.deleteThread(env, p.id);
+  return noContent();
+});
+route('POST', '/api/admin/inbox/threads/:id/reply', async (req, env, p, url) =>
+  json(await inbox.replyToThread(env, p.id, await readJsonObject(req), url.origin), { status: 201 }),
+);
+route('PUT', '/api/admin/inbox/messages/:id', async (req, env, p) => json(await inbox.rescheduleMessage(env, p.id, await readJsonObject(req))));
+route('POST', '/api/admin/inbox/messages/:id/send', async (_req, env, p) => json(await inbox.sendMessageNow(env, p.id)));
+route('DELETE', '/api/admin/inbox/messages/:id', async (_req, env, p) => {
+  await inbox.deleteMessage(env, p.id);
+  return noContent();
+});
+// Attachments and original messages, by expiring signed link (see inbox.ts) rather than the admin token.
+route('GET', '/api/mail-files/:kind/:id', async (_req, env, p, url) => inbox.serveMailFile(env, p.kind, p.id, url));
 
 // ---------- Dispatch ----------
 
@@ -255,6 +284,21 @@ export default {
 
   // Email Routing: mail to infolettre@ (NEWSLETTER_FROM) is delivered here (Email → Routing rules → Send to Worker).
   async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
-    await newsletter.inboundEmail(message, env);
+    await inbox.inboundEmail(message, env);
+  },
+
+  // Cron trigger (every minute, wrangler.jsonc): scheduled messages, scheduled campaigns, campaigns being sent.
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const deadline = Date.now() + 45_000;
+    ctx.waitUntil(
+      (async () => {
+        try {
+          await inbox.sendDueMessages(env, deadline);
+        } catch (err) {
+          console.error(JSON.stringify({ msg: 'scheduled_messages_failed', error: String(err) }));
+        }
+        await newsletter.runScheduledCampaigns(env, CANONICAL_ORIGIN, deadline);
+      })(),
+    );
   },
 } satisfies ExportedHandler<Env>;

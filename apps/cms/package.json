@@ -18,5 +18,8 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "dependencies": {
+    "postal-mime": "^4.2.2"
   }
 }

@@ -300,9 +300,9 @@ const NAV = [
   ['#/pages', 'Pages'],
   ['#/blogue', 'Blogue'],
   ['#/medias', 'Médias'],
+  ['#/infolettre', 'Infolettre'],
   ['#/reglages', 'Réglages'],
   ['#/confidentialite', 'Confidentialité'],
-  ['#/infolettre', 'Infolettre'],
 ];
 
 function shell(content) {
@@ -828,23 +828,35 @@ async function privacyView() {
 
 const NL_STATUS = { subscribed: 'abonnée', pending: 'en attente', unsubscribed: 'désabonnée', bounced: 'rejetée' };
 const NL_BADGE = { subscribed: 'published', pending: 'draft', unsubscribed: '', bounced: '' };
-const CAMPAIGN_STATUS = { draft: 'brouillon', sending: 'envoi en cours', sent: 'envoyée' };
-const CAMPAIGN_BADGE = { draft: 'draft', sending: 'star', sent: 'published' };
+const CAMPAIGN_STATUS = { draft: 'brouillon', scheduled: 'programmée', sending: 'envoi en cours', sent: 'envoyée' };
+const CAMPAIGN_BADGE = { draft: 'draft', scheduled: 'star', sending: 'star', sent: 'published' };
+const campaignState = (c) => (c.status === 'draft' && c.scheduled_at ? 'scheduled' : c.status);
+const dateTimeFmt = new Intl.DateTimeFormat('fr-CA', { dateStyle: 'medium', timeStyle: 'short' });
+const formatDateTime = (iso) => (iso ? dateTimeFmt.format(new Date(iso)) : '');
 const nlState = { q: '', status: '', offset: 0 };
 const NL_PAGE = 50;
 
+/** Nombre de conversations non lues, affiché sur l’onglet Courriels (rafraîchi à chaque vue de l’infolettre). */
+const mailCounts = { unread: 0 };
+async function refreshMailCounts() {
+  try { Object.assign(mailCounts, await api('GET', '/api/admin/inbox/counts')); } catch { /* l’onglet s’affiche sans compteur */ }
+}
+
 function nlTabs(active) {
+  const tab = (key, href, label, count) => h('a', { class: `btn ${active === key ? 'primary' : ''}`, href }, label,
+    count ? h('span', { class: 'count' }, String(count)) : null);
   return h('div', { class: 'row', style: 'margin-bottom:16px' },
-    h('a', { class: `btn ${active === 'abonnees' ? 'primary' : ''}`, href: '#/infolettre' }, 'Abonnées'),
-    h('a', { class: `btn ${active === 'campagnes' ? 'primary' : ''}`, href: '#/infolettre/campagnes' }, 'Campagnes'));
+    tab('abonnees', '#/infolettre', 'Abonnées'),
+    tab('campagnes', '#/infolettre/campagnes', 'Campagnes'),
+    tab('courriels', '#/infolettre/courriels', 'Courriels', mailCounts.unread));
 }
 
 function smtpNotice(st) {
-  if (st.smtp_configured) return null;
+  if (st.sending_configured) return null;
   return h('div', { class: 'alert' },
-    'L’envoi de courriels n’est pas configuré : les inscriptions sont fermées et aucune campagne ne peut partir. ',
-    'Ajoutez les secrets SMTP_HOST, SMTP_USER et SMTP_PASS (et SMTP_PORT au besoin) au Worker lingerie-cms ',
-    '(Cloudflare › Workers › lingerie-cms › Paramètres › Variables et secrets, type « Secret »).');
+    `L’envoi de courriels n’est pas configuré : les inscriptions sont fermées, aucune campagne ni réponse ne peut partir. `,
+    `Dans Cloudflare, activez Email Sending pour le domaine de ${st.from} (Email Service › Email Sending › Onboard Domain), `,
+    'ou ajoutez les secrets SMTP_HOST, SMTP_USER et SMTP_PASS au Worker lingerie-cms.');
 }
 
 function subscriberDialog(sub, after) {
@@ -927,7 +939,7 @@ async function newsletterView() {
   const params = new URLSearchParams({ limit: NL_PAGE, offset: nlState.offset });
   if (nlState.q) params.set('q', nlState.q);
   if (nlState.status) params.set('status', nlState.status);
-  const [st, list] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', `/api/admin/newsletter/subscribers?${params}`)]);
+  const [st, list] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', `/api/admin/newsletter/subscribers?${params}`), refreshMailCounts()]);
 
   const stats = h('div', { class: 'grid', style: 'grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px' },
     Object.entries(NL_STATUS).map(([k, label]) => h('div', { class: 'card', style: 'margin:0' }, h('div', { class: 'card-body' },
@@ -980,7 +992,7 @@ async function newsletterView() {
 }
 
 async function campaignsView() {
-  const [st, { data }] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', '/api/admin/newsletter/campaigns')]);
+  const [st, { data }] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', '/api/admin/newsletter/campaigns'), refreshMailCounts()]);
   const body = data.length
     ? h('table', null,
         h('thead', null, h('tr', null, h('th', null, 'Sujet'), h('th', { class: 'hide-sm' }, 'Créée'), h('th', { class: 'num' }, 'Envoyés'), h('th', { class: 'num' }, 'Statut'))),
@@ -988,7 +1000,8 @@ async function campaignsView() {
           h('td', null, h('strong', null, c.subject)),
           h('td', { class: 'hide-sm' }, formatDate(c.created_at)),
           h('td', { class: 'num' }, c.total ? `${c.sent} / ${c.total}${c.failed ? ` · ${c.failed} échec${c.failed > 1 ? 's' : ''}` : ''}` : '—'),
-          h('td', { class: 'num' }, h('span', { class: `badge ${CAMPAIGN_BADGE[c.status]}` }, CAMPAIGN_STATUS[c.status]))))))
+          h('td', { class: 'num' }, h('span', { class: `badge ${CAMPAIGN_BADGE[campaignState(c)]}`, title: c.scheduled_at ? `Envoi prévu le ${formatDateTime(c.scheduled_at)}` : null },
+            campaignState(c) === 'scheduled' ? `programmée · ${formatDateTime(c.scheduled_at)}` : CAMPAIGN_STATUS[c.status]))))))
     : h('div', { class: 'empty' }, 'Aucune campagne pour l’instant.');
   return [
     head('Infolettre', null, h('a', { class: 'btn primary', href: '#/infolettre/nouvelle' }, 'Nouvelle campagne')),
@@ -1026,7 +1039,7 @@ async function campaignEditView(id) {
 
   const bar = h('div', { style: 'height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin-top:12px' }, h('div', { style: 'height:100%;width:0;background:var(--accent);transition:width .3s' }));
   const progress = h('p', { class: 'muted', style: 'margin:8px 0 0' });
-  const sendBtn = h('button', { type: 'button', class: 'primary', disabled: !st.smtp_configured || c.status === 'sent', onclick: (e) => busy(e.currentTarget, async () => {
+  const sendBtn = h('button', { type: 'button', class: 'primary', disabled: !st.sending_configured || c.status === 'sent', onclick: (e) => busy(e.currentTarget, async () => {
     try {
       if (c.status === 'draft') {
         await saveDraft();
@@ -1035,19 +1048,52 @@ async function campaignEditView(id) {
         await api('POST', `/api/admin/newsletter/campaigns/${campaignId}/send`);
         c.status = 'sending';
       }
-      let sent = 0, failed = 0, remaining = 1, total = null;
+      let sent = 0, failed = 0, remaining = 1, total = null, waits = 0;
       while (remaining > 0) {
         const r = await api('POST', `/api/admin/newsletter/campaigns/${campaignId}/batch`);
         sent += r.sent; failed += r.failed; remaining = r.remaining;
         total ??= sent + failed + remaining;
         bar.firstChild.style.width = `${total ? Math.round(((total - remaining) / total) * 100) : 100}%`;
         progress.textContent = `${sent} envoyé${sent > 1 ? 's' : ''}, ${failed} échec${failed > 1 ? 's' : ''}, ${remaining} restant${remaining > 1 ? 's' : ''}`;
-        if (remaining && !r.sent && !r.failed) throw new Error('L’envoi n’avance plus. Vérifiez les réglages SMTP, puis reprenez.');
+        if (r.busy) {
+          // L’envoi automatique (chaque minute) traite déjà un lot : on attend qu’il ait fini.
+          if (++waits > 40) throw new Error('L’envoi se poursuit en arrière-plan.');
+          progress.textContent += ' · envoi en arrière-plan…';
+          await new Promise((ok) => setTimeout(ok, 3000));
+          continue;
+        }
+        waits = 0;
+        if (remaining && !r.sent && !r.failed) throw new Error('L’envoi n’avance plus. Vérifiez la configuration d’envoi, puis reprenez.');
       }
       toast('Campagne envoyée');
       go('#/infolettre/campagnes');
-    } catch (err) { toast(`${err.message} Vous pouvez reprendre l’envoi.`, 'error'); }
-  }) }, c.status === 'sending' ? 'Reprendre l’envoi' : `Envoyer à ${st.counts.subscribed} abonnée${st.counts.subscribed > 1 ? 's' : ''}`);
+    } catch (err) { toast(`${err.message} L’envoi reprend automatiquement en arrière-plan.`, 'error'); }
+  }) }, c.status === 'sending' ? 'Suivre / reprendre l’envoi' : `Envoyer maintenant à ${st.counts.subscribed} abonnée${st.counts.subscribed > 1 ? 's' : ''}`);
+
+  // Envoi programmé : le Worker démarre la campagne à l’heure dite (vérification chaque minute).
+  const when = h('input', { type: 'datetime-local', 'aria-label': 'Date et heure d’envoi', min: toLocalInput(), value: toLocalInput(c.scheduled_at || new Date(Date.now() + 86_400_000).toISOString()), style: 'width:auto' });
+  const scheduleBox = c.status !== 'draft' ? null : h('div', { style: 'margin-top:16px;padding-top:16px;border-top:1px solid var(--border)' },
+    c.scheduled_at
+      ? h('div', { class: 'row' },
+          h('span', { class: 'badge star' }, `Envoi programmé le ${formatDateTime(c.scheduled_at)}`),
+          h('button', { type: 'button', onclick: (e) => busy(e.currentTarget, async () => {
+            try { await api('PUT', `/api/admin/newsletter/campaigns/${campaignId}/schedule`, { at: null }); toast('Programmation annulée'); render(); }
+            catch (err) { toast(err.message, 'error'); }
+          }) }, 'Annuler la programmation'))
+      : null,
+    h('div', { class: 'row', style: c.scheduled_at ? 'margin-top:10px' : null },
+      h('span', { class: 'muted' }, c.scheduled_at ? 'Changer l’heure :' : 'Ou programmer l’envoi :'), when,
+      h('button', { type: 'button', disabled: !st.sending_configured, onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          if (!when.value) throw new Error('Choisissez une date et une heure.');
+          const at = new Date(when.value);
+          await saveDraft();
+          await api('PUT', `/api/admin/newsletter/campaigns/${campaignId}/schedule`, { at: at.toISOString() });
+          toast(`Envoi programmé le ${formatDateTime(at.toISOString())}`);
+          if (isNew) go(`#/infolettre/${campaignId}`); else render();
+        } catch (err) { toast(err.message, 'error'); }
+      }) }, c.scheduled_at ? 'Reprogrammer' : 'Programmer')),
+    h('p', { class: 'muted', style: 'margin:8px 0 0;font-size:13px' }, 'La campagne reste modifiable jusqu’à l’envoi. Elle part aux abonnées confirmées à ce moment-là.'));
 
   const save = h('button', { type: 'submit', disabled: locked }, isNew ? 'Créer le brouillon' : 'Enregistrer le brouillon');
   const form = h('form', { onsubmit: (e) => {
@@ -1063,11 +1109,253 @@ async function campaignEditView(id) {
       h('div', { class: 'full' }, group('Contenu', editor.el, 'le nom du commerce, l’adresse et le lien de désabonnement sont ajoutés automatiquement')))),
     h('div', { class: 'card' }, h('div', { class: 'card-body' },
       h('div', { class: 'row' }, testTo, testBtn),
-      c.status !== 'sent' ? h('div', { style: 'margin-top:16px' }, sendBtn, bar, progress) : h('p', { class: 'muted', style: 'margin:12px 0 0' }, `Envoyée le ${formatDate(c.sent_at)}.`))),
+      c.status !== 'sent' ? h('div', { style: 'margin-top:16px' }, sendBtn, bar, progress) : h('p', { class: 'muted', style: 'margin:12px 0 0' }, `Envoyée le ${formatDateTime(c.sent_at)}.`),
+      scheduleBox)),
     h('div', { class: 'sticky-actions' },
       isNew || c.status === 'sending' ? h('span') : deleteButton('Supprimer', `Supprimer la campagne « ${c.subject} » ?`, `/api/admin/newsletter/campaigns/${c.id}`, '#/infolettre/campagnes'),
       save));
   return [head(isNew ? 'Nouvelle campagne' : c.subject, h('a', { href: '#/infolettre/campagnes' }, 'Infolettre › Campagnes')), form];
+}
+
+// ---------- infolettre › courriels (boîte de l’adresse infolettre@) ----------
+
+const BOXES = [
+  ['inbox', 'Boîte de réception'],
+  ['unread', 'Non lus'],
+  ['scheduled', 'Programmés'],
+  ['sent', 'Envoyés'],
+  ['archive', 'Archivés'],
+  ['trash', 'Corbeille'],
+];
+const inboxState = { box: 'inbox', q: '', offset: 0 };
+const OUT_STATUS = { scheduled: 'programmé', sending: 'envoi…', sent: 'envoyé', failed: 'échec' };
+const OUT_BADGE = { scheduled: 'star', sending: 'star', sent: 'published', failed: 'failed' };
+
+/** Heure si c’est aujourd’hui, sinon la date. */
+function shortWhen(iso) {
+  const d = new Date(iso);
+  const today = new Date();
+  return d.toDateString() === today.toDateString()
+    ? new Intl.DateTimeFormat('fr-CA', { timeStyle: 'short' }).format(d)
+    : formatDate(iso);
+}
+const sizeFmt = (n) => (n < 1024 ? `${n} o` : n < 1048576 ? `${Math.round(n / 1024)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
+const person = (name, email) => (name ? `${name} <${email}>` : email);
+
+/** Choix « maintenant ou plus tard » partagé par la réponse et le nouveau message. */
+function sendControls(onSend) {
+  const later = h('input', { type: 'datetime-local', 'aria-label': 'Date et heure d’envoi', min: toLocalInput(), value: toLocalInput(new Date(Date.now() + 3600_000).toISOString()), style: 'width:auto', hidden: true });
+  const toggle = h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { later.hidden = !e.target.checked; send.textContent = e.target.checked ? 'Programmer' : 'Envoyer'; } }), 'Envoyer plus tard');
+  const send = h('button', { type: 'button', class: 'primary', onclick: (e) => busy(e.currentTarget, async () => {
+    let sendAt = null;
+    if (!later.hidden) {
+      if (!later.value) return toast('Choisissez une date et une heure.', 'error');
+      sendAt = new Date(later.value).toISOString();
+    }
+    await onSend(sendAt);
+  }) }, 'Envoyer');
+  return h('div', { class: 'row', style: 'justify-content:flex-end' }, toggle, later, send);
+}
+
+/**
+ * Le HTML d’un courriel reçu est affiché dans un cadre isolé : aucun script (sandbox sans allow-scripts + CSP),
+ * pas de formulaire, liens ouverts dans un nouvel onglet. Les images distantes (souvent des pixels de suivi)
+ * sont bloquées tant qu’on ne demande pas de les afficher.
+ */
+function mailFrame(html, remoteImages) {
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src ${location.origin} data: cid:${remoteImages ? ' https: http:' : ''}`;
+  const frame = h('iframe', { class: 'mail-frame', sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox', title: 'Contenu du message', referrerpolicy: 'no-referrer' });
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">
+<style>html,body{margin:0;padding:0;background:#fff;color:#1d2233;font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${html}</body></html>`;
+  const fit = () => {
+    const doc = frame.contentDocument;
+    if (!doc?.body) return;
+    doc.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+    frame.style.height = `${Math.min(Math.max(doc.documentElement.scrollHeight, 60), 4000)}px`;
+  };
+  frame.addEventListener('load', () => { fit(); setTimeout(fit, 400); });
+  return frame;
+}
+
+const plainHtml = (text) => `<pre style="font:inherit;margin:0">${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/(https?:\/\/[^\s<>"]+)/g, '<a href="$1">$1</a>')}</pre>`;
+
+function messageCard(m, thread) {
+  const incoming = m.direction === 'in';
+  const hasRemote = incoming && /<img[^>]+src=["']?https?:/i.test(m.html_body);
+  const body = h('div', { class: 'mail-body' });
+  const draw = (remote) => body.replaceChildren(m.html_body ? mailFrame(m.html_body, remote) : mailFrame(plainHtml(m.text_body || ''), false));
+  draw(false);
+
+  const visible = m.attachments.filter((a) => !a.inline);
+  const actions = [];
+  if (!incoming && (m.status === 'scheduled' || m.status === 'failed')) {
+    const when = h('input', { type: 'datetime-local', min: toLocalInput(), value: toLocalInput(m.send_at && new Date(m.send_at) > new Date() ? m.send_at : new Date(Date.now() + 3600_000).toISOString()), 'aria-label': 'Nouvelle heure d’envoi', style: 'width:auto' });
+    actions.push(
+      h('button', { type: 'button', class: 'primary', onclick: (e) => busy(e.currentTarget, async () => {
+        try { await api('POST', `/api/admin/inbox/messages/${m.id}/send`); toast('Message envoyé'); render(); } catch (err) { toast(err.message, 'error'); render(); }
+      }) }, m.status === 'failed' ? 'Réessayer' : 'Envoyer maintenant'),
+      when,
+      h('button', { type: 'button', onclick: (e) => busy(e.currentTarget, async () => {
+        try { await api('PUT', `/api/admin/inbox/messages/${m.id}`, { send_at: new Date(when.value).toISOString() }); toast('Envoi reprogrammé'); render(); } catch (err) { toast(err.message, 'error'); }
+      }) }, 'Reprogrammer'),
+      h('button', { type: 'button', class: 'danger', onclick: (e) => busy(e.currentTarget, async () => {
+        if (!confirm('Annuler ce message ? Il sera supprimé sans être envoyé.')) return;
+        try {
+          await api('DELETE', `/api/admin/inbox/messages/${m.id}`);
+          toast('Message annulé');
+          if (thread.messages.length === 1) go('#/infolettre/courriels'); else render();
+        } catch (err) { toast(err.message, 'error'); }
+      }) }, 'Annuler l’envoi'));
+  }
+
+  return h('article', { class: `card mail-message ${incoming ? 'in' : 'out'}` },
+    h('div', { class: 'card-head' },
+      h('div', null,
+        h('strong', null, incoming ? person(m.from_name, m.from_email) : `Vous (${m.from_email})`),
+        h('div', { class: 'muted', style: 'font-size:13px' }, `À : ${person(m.to_name, m.to_email)}${m.cc ? ` · Cc : ${m.cc}` : ''}`)),
+      h('div', { class: 'row', style: 'justify-content:flex-end' },
+        !incoming ? h('span', { class: `badge ${OUT_BADGE[m.status]}` }, m.status === 'scheduled' ? `programmé · ${formatDateTime(m.send_at)}` : OUT_STATUS[m.status]) : null,
+        h('span', { class: 'muted', style: 'font-size:13px' }, formatDateTime(m.sent_at || m.created_at)))),
+    m.status === 'failed' && m.error ? h('div', { class: 'alert', style: 'margin:12px 20px 0' }, m.error) : null,
+    hasRemote ? h('div', { class: 'card-body', style: 'padding-bottom:0' }, h('button', { type: 'button', class: 'icon', onclick: (e) => { draw(true); e.currentTarget.remove(); } }, 'Afficher les images externes')) : null,
+    h('div', { class: 'card-body' }, body),
+    visible.length || m.raw_url
+      ? h('div', { class: 'card-body attachments' },
+          visible.map((a) => h('a', { class: 'btn icon', href: a.url, download: a.filename, rel: 'noopener' }, `📎 ${a.filename} · ${sizeFmt(a.size)}`)),
+          m.raw_url ? h('a', { class: 'muted', style: 'font-size:12px', href: m.raw_url, download: `message-${m.id}.eml` }, 'Message original (.eml)') : null)
+      : null,
+    actions.length ? h('div', { class: 'card-body row', style: 'border-top:1px solid var(--border)' }, actions) : null);
+}
+
+async function inboxView() {
+  const params = new URLSearchParams({ box: inboxState.box, offset: inboxState.offset });
+  if (inboxState.q) params.set('q', inboxState.q);
+  const [st, list] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', `/api/admin/inbox?${params}`)]);
+  mailCounts.unread = list.counts.unread;
+
+  const counters = { inbox: list.counts.unread, unread: list.counts.unread, scheduled: list.counts.scheduled };
+  const boxes = h('div', { class: 'row', style: 'margin-bottom:12px' }, BOXES.map(([key, label]) =>
+    h('button', { type: 'button', class: `icon ${inboxState.box === key ? 'primary' : ''}`, 'aria-pressed': String(inboxState.box === key), onclick: () => { inboxState.box = key; inboxState.offset = 0; render(); } },
+      label, counters[key] ? h('span', { class: 'count' }, String(counters[key])) : null)));
+
+  const search = h('input', { type: 'search', value: inboxState.q, placeholder: 'Rechercher (personne, objet, texte)', 'aria-label': 'Rechercher', style: 'flex:1;min-width:200px' });
+  let timer;
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { inboxState.q = search.value.trim(); inboxState.offset = 0; render(); }, 300); });
+
+  const rows = list.data.map((t) => h('tr', { class: t.unread ? 'unread' : null, tabindex: 0, onclick: () => go(`#/infolettre/courriels/${t.id}`), onkeydown: (e) => e.key === 'Enter' && go(`#/infolettre/courriels/${t.id}`) },
+    h('td', { style: 'width:28%' }, h('div', { class: 'ellipsis' }, t.starred ? '★ ' : '', t.contact_name || t.contact_email),
+      t.message_count > 1 ? h('span', { class: 'muted', style: 'font-size:12px' }, ` (${t.message_count})`) : null),
+    h('td', null, h('div', { class: 'ellipsis' }, h('span', { class: 'subject' }, t.subject), h('span', { class: 'muted' }, ` — ${t.snippet || ''}`))),
+    h('td', { class: 'num', style: 'white-space:nowrap' },
+      t.has_failed ? h('span', { class: 'badge failed', title: 'Un envoi a échoué' }, 'échec') : null,
+      t.next_send_at ? h('span', { class: 'badge star', title: `Envoi prévu le ${formatDateTime(t.next_send_at)}` }, `⏰ ${shortWhen(t.next_send_at)}`) : null,
+      t.has_attachments ? h('span', { title: 'Pièces jointes' }, ' 📎 ') : null,
+      ' ', shortWhen(t.last_message_at))));
+
+  const end = Math.min(inboxState.offset + list.page, list.total);
+  const pager = list.total > list.page ? h('div', { class: 'card-head', style: 'border-top:1px solid var(--border);border-bottom:0' },
+    h('span', { class: 'muted' }, `${inboxState.offset + 1}–${end} sur ${list.total}`),
+    h('div', { class: 'row' },
+      h('button', { disabled: inboxState.offset === 0, onclick: () => { inboxState.offset = Math.max(0, inboxState.offset - list.page); render(); } }, '‹ Précédents'),
+      h('button', { disabled: end >= list.total, onclick: () => { inboxState.offset += list.page; render(); } }, 'Suivants ›'))) : null;
+
+  const emptyTrash = inboxState.box === 'trash' && list.total
+    ? h('button', { class: 'danger', onclick: (e) => busy(e.currentTarget, async () => {
+        if (!confirm('Supprimer définitivement toutes les conversations de la corbeille ?')) return;
+        try { const r = await api('POST', '/api/admin/inbox/empty-trash'); toast(`${r.deleted} conversation(s) supprimée(s)`); render(); } catch (err) { toast(err.message, 'error'); }
+      }) }, 'Vider la corbeille')
+    : null;
+
+  const emptyText = inboxState.q ? 'Aucun résultat.' : {
+    inbox: `Aucun message. Les courriels envoyés à ${st.from} arrivent ici.`,
+    unread: 'Tout est lu.', scheduled: 'Aucun envoi programmé.', sent: 'Aucun message envoyé.', archive: 'Aucune conversation archivée.', trash: 'La corbeille est vide.',
+  }[inboxState.box];
+
+  return [
+    head('Infolettre', null, emptyTrash, h('a', { class: 'btn primary', href: '#/infolettre/courriels/nouveau' }, 'Nouveau message')),
+    nlTabs('courriels'), smtpNotice(st),
+    list.counts.failed ? h('div', { class: 'alert' }, `${list.counts.failed} message(s) n’ont pas pu partir : ouvrez la conversation pour réessayer.`) : null,
+    boxes,
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('div', { class: 'row', style: 'flex:1' }, search, h('span', { class: 'muted' }, st.from))),
+      list.data.length ? h('table', { class: 'mail-list' }, h('tbody', null, rows)) : h('div', { class: 'empty' }, emptyText),
+      pager),
+  ];
+}
+
+async function threadView(id) {
+  const [st, t] = await Promise.all([api('GET', '/api/admin/newsletter/status'), api('GET', `/api/admin/inbox/threads/${id}`)]);
+  refreshMailCounts();
+  const move = (folder, message) => (e) => busy(e.currentTarget, async () => {
+    try { await api('PUT', `/api/admin/inbox/threads/${t.id}`, { folder }); toast(message); go('#/infolettre/courriels'); } catch (err) { toast(err.message, 'error'); }
+  });
+  const tools = [
+    h('button', { type: 'button', class: 'icon', title: t.starred ? 'Retirer l’étoile' : 'Marquer d’une étoile', onclick: (e) => busy(e.currentTarget, async () => {
+      await api('PUT', `/api/admin/inbox/threads/${t.id}`, { starred: !t.starred }); render();
+    }) }, t.starred ? '★' : '☆'),
+    t.messages.some((m) => m.direction === 'in')
+      ? h('button', { type: 'button', onclick: (e) => busy(e.currentTarget, async () => {
+          await api('PUT', `/api/admin/inbox/threads/${t.id}`, { read: false }); toast('Marquée comme non lue'); go('#/infolettre/courriels');
+        }) }, 'Marquer non lue')
+      : null,
+    t.folder === 'inbox' ? h('button', { type: 'button', onclick: move('archive', 'Conversation archivée') }, 'Archiver') : null,
+    t.folder !== 'inbox' ? h('button', { type: 'button', onclick: move('inbox', 'Remise dans la boîte de réception') }, 'Remettre dans la boîte') : null,
+    t.folder !== 'trash'
+      ? h('button', { type: 'button', class: 'danger', onclick: move('trash', 'Conversation mise à la corbeille') }, 'Corbeille')
+      : h('button', { type: 'button', class: 'danger', onclick: (e) => busy(e.currentTarget, async () => {
+          if (!confirm('Supprimer définitivement cette conversation et ses pièces jointes ?')) return;
+          try { await api('DELETE', `/api/admin/inbox/threads/${t.id}`); toast('Conversation supprimée'); go('#/infolettre/courriels'); } catch (err) { toast(err.message, 'error'); }
+        }) }, 'Supprimer définitivement'),
+  ];
+
+  const last = [...t.messages].reverse().find((m) => m.direction === 'in');
+  const replyTo = last ? (last.reply_to || last.from_email) : t.contact_email;
+  const editor = richEditor('html', '');
+  const reply = h('div', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, 'Répondre'), h('span', { class: 'muted' }, `À : ${replyTo}`)),
+    h('div', { class: 'card-body', style: 'display:flex;flex-direction:column;gap:12px' },
+      editor.el,
+      h('p', { class: 'muted', style: 'margin:0;font-size:13px' }, `Envoyé de ${st.from}, avec la signature du commerce et le message précédent cité.`),
+      sendControls(async (sendAt) => {
+        try {
+          const html = editor.value;
+          if (!html.replace(/<[^>]+>|&nbsp;|\s/g, '')) throw new Error('Écrivez votre réponse.');
+          await api('POST', `/api/admin/inbox/threads/${t.id}/reply`, { html, send_at: sendAt });
+          toast(sendAt ? `Réponse programmée le ${formatDateTime(sendAt)}` : 'Réponse envoyée');
+          render();
+        } catch (err) { toast(err.message, 'error'); render(); }
+      })));
+
+  return [
+    head(t.subject, h('a', { href: '#/infolettre/courriels' }, 'Infolettre › Courriels'), ...tools),
+    smtpNotice(st),
+    t.messages.map((m) => messageCard(m, t)),
+    st.sending_configured ? reply : null,
+  ];
+}
+
+async function composeView() {
+  const st = await api('GET', '/api/admin/newsletter/status');
+  const to = h('input', { type: 'email', name: 'to', required: true, maxlength: 254, placeholder: 'cliente@exemple.ca' });
+  const toName = h('input', { name: 'to_name', maxlength: 200 });
+  const subject = h('input', { name: 'subject', required: true, maxlength: 300 });
+  const editor = richEditor('html', '<p>Bonjour,</p><p></p>');
+  const form = h('form', { onsubmit: (e) => e.preventDefault() },
+    smtpNotice(st),
+    h('div', { class: 'card' }, h('div', { class: 'card-body grid' },
+      field('À', to), field('Nom', toName, 'facultatif'),
+      h('div', { class: 'full' }, field('Objet', subject)),
+      h('div', { class: 'full' }, group('Message', editor.el, `envoyé de ${st.from}, avec la signature du commerce`)))),
+    h('div', { class: 'sticky-actions' }, h('a', { class: 'btn', href: '#/infolettre/courriels' }, 'Annuler'),
+      sendControls(async (sendAt) => {
+        try {
+          const t = await api('POST', '/api/admin/inbox/compose', { to: to.value.trim(), to_name: toName.value.trim(), subject: subject.value.trim(), html: editor.value, send_at: sendAt });
+          toast(sendAt ? `Message programmé le ${formatDateTime(sendAt)}` : 'Message envoyé');
+          go(`#/infolettre/courriels/${t.id}`);
+        } catch (err) { showFormError(form, err); }
+      })));
+  return [head('Nouveau message', h('a', { href: '#/infolettre/courriels' }, 'Infolettre › Courriels')), form];
 }
 
 // ---------- routeur ----------
@@ -1087,14 +1375,18 @@ async function render() {
     app.replaceChildren(loginView());
     return;
   }
-  const [section = 'pages', id] = location.hash.replace(/^#\/?/, '').split('/');
+  const [section = 'pages', id, sub] = location.hash.replace(/^#\/?/, '').split('/');
   const views = {
     pages: () => (id ? pageEditView(id) : pagesView()),
     blogue: () => (id ? postEditView(id) : postsView()),
     medias: mediaView,
     reglages: settingsView,
     confidentialite: privacyView,
-    infolettre: () => (id === 'campagnes' ? campaignsView() : id ? campaignEditView(id) : newsletterView()),
+    infolettre: () => {
+      if (id === 'campagnes') return campaignsView();
+      if (id === 'courriels') return sub === 'nouveau' ? composeView() : sub ? threadView(sub) : inboxView();
+      return id ? campaignEditView(id) : newsletterView();
+    },
   };
   const view = views[section] || pagesView;
   app.replaceChildren(shell(h('p', { class: 'muted' }, 'Chargement…')));

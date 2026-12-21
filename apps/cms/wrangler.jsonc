@@ -18,9 +18,14 @@
   ],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lingerie-media" }],
 
-  // Infolettre sender. SMTP settings are secrets (see README › Infolettre): SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
-  // optionally SMTP_SECURITY and NEWSLETTER_FORWARD_TO. Secrets survive deploys; plain dashboard variables don't.
+  // Newsletter address: sends through Cloudflare Email Service (the domain is onboarded in Email Sending) and receives
+  // through Email Routing (rule infolettre@ → this Worker). SMTP secrets, if set, replace Email Service for sending
+  // (see README › Newsletter). Secrets survive deploys; plain dashboard variables don't.
   "vars": { "NEWSLETTER_FROM": "infolettre@lingeriechristine.ca" },
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["infolettre@lingeriechristine.ca"] }],
+
+  // Every minute: sends scheduled messages and campaigns, and carries on campaigns being sent (src/index.ts).
+  "triggers": { "crons": ["* * * * *"] },
 
   "workers_dev": true,
   // cms.lingeriechristine.ca is the CMS. The old lingerie-cms.scrov.app address stays attached so media links saved
